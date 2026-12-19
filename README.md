@@ -26,7 +26,7 @@ Each module below turns one data source into weak trial outcome labels, called l
 
 ## Primary-endpoint labels
 
-**[primary_endpoint](./primary_endpoint)** labels trials by whether they met their primary endpoint, from the p-values they posted on ClinicalTrials.gov, and trains outcome models on that label: a model on registration fields and HINT, each trained on TOP's label or on the endpoint label. It includes the training, development and fresh trial lists, and the evaluation.
+**[primary_endpoint](./primary_endpoint)** labels trials by whether they met their primary endpoint, from the p-values they posted on ClinicalTrials.gov, and trains outcome models on that label: a model on registration fields, HINT and the BioBERT baseline, each trained on TOP's label or on the endpoint label. It includes the scripts that build the training, development, fresh and human-labeled trial lists, the lists, and the evaluation. The write-up is in [writeups/primary_endpoint](./writeups/primary_endpoint).
 
 ## Running the pipeline
 
