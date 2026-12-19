@@ -1,4 +1,6 @@
 import json
+import re
+import sys
 
 import numpy as np
 import pandas as pd
@@ -103,3 +105,92 @@ def test_text_channels_are_sanitized(tmp_path):
     assert list(ch) == ['criteria', 'title', 'primary', 'secondary', 'summary', 'cond', 'drug', 'arms']
     assert 'terminated' not in ch['summary'].iloc[0] and 'tests drugx' in ch['summary'].iloc[0]
     assert ch['cond'].iloc[0] == 'Type 2 Diabetes ; glucose ; Diabetes ; '
+
+
+def test_post_hoc_filter_respects_word_boundaries():
+    kept = ('Response is based on determination of M-protein. Visits are yearly. Data are disclosed to sites. '
+            'Clearly defined lesions are measured.')
+    assert RF.sanitize(kept) == kept
+    assert RF.sanitize('Dosing is weekly. Enrollment closed early.') == 'Dosing is weekly.'
+    assert RF.sanitize('The study was halted. Oral suspension.') == 'Oral suspension.'
+
+
+@pytest.mark.parametrize('title, flagged', [
+    ('metformin er tablets in type 2 diabetes', True), ('paliperidone extended-release (er) tablets', True),
+    ('drugx xr once daily', True), ('niacin er/lovastatin and walking time', True),
+    ('er-positive breast cancer', False), ('er+ breast cancer', False), ('er positive, her2-negative', False),
+    ('er/pgr positive tumours', False), ('er and pr negative disease', False),
+    ('estrogen receptor (er) and/or progesterone receptor (pgr) positive', False), ('cancer of the liver', False),
+])
+def test_formulation_flag(title, flagged):
+    assert bool(re.search(RF.TITLE_PATTERNS['formulation'], title)) == flagged
+
+
+def test_primary_time_frame_does_not_depend_on_order():
+    outcomes = [{'measure': 'a', 'timeFrame': 'end of study'}, {'measure': 'b', 'timeFrame': '12 weeks'},
+                {'measure': 'c', 'timeFrame': '2 weeks'}]
+    for order in (outcomes, outcomes[::-1], outcomes[1:] + outcomes[:1]):
+        r = RF.parse_record(record('NCT1', outcomesModule={'primaryOutcomes': order}))
+        assert r['primary_tf_days'] == 84
+    r = RF.parse_record(record('NCT1', outcomesModule={'primaryOutcomes': [{'measure': 'a', 'timeFrame': 'n/a'}]}))
+    assert np.isnan(r['primary_tf_days'])
+
+
+def test_sensitivity_options(tmp_path):
+    rec = record('NCT1', eligibilityModule={'eligibilityCriteria': 'Adults.\nPrior therapy was discontinued.'})
+    records = RF.load_records([write_jsonl(tmp_path / 'r.jsonl', [rec])])
+    trials = pd.DataFrame({'nct_id': ['NCT1'], 'phase': ['II']})
+    assert 'discontinued' in RF.text_channels(trials, records)['criteria'].iloc[0]
+    assert RF.text_channels(trials, records, sanitized=RF.TEXT)['criteria'].iloc[0] == 'Adults.'
+    ch = RF.text_channels(trials, records, outcomes=False)
+    assert 'primary' not in ch and 'secondary' not in ch and len(ch) == 6
+    X = RF.structured(trials, records, studies_table(), outcomes=False)
+    assert X.shape == (1, 75) and not set(RF.OUTCOME_FIELDS) & set(X.columns)
+
+
+class FakeRequests:
+    """Answers filter.ids requests from a dict of studies; IDs in fail make every try raise."""
+
+    class RequestException(Exception):
+        pass
+
+    def __init__(self, studies, fail=()):
+        self.studies, self.fail, self.calls = studies, set(fail), 0
+
+    def get(self, url, params=None, timeout=None):
+        self.calls += 1
+        ids = params['filter.ids'].split(',')
+        if self.fail & set(ids):
+            raise self.RequestException('timed out')
+        found = [self.studies[i] for i in ids if i in self.studies]
+
+        class Response:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return {'studies': found}
+        return Response()
+
+
+def test_fetch_records_drops_results_and_reports_missing_ids(tmp_path, monkeypatch):
+    with_results = dict(record('NCT1'), resultsSection={'outcomeMeasuresModule': {}})
+    monkeypatch.setitem(sys.modules, 'requests', FakeRequests({'NCT1': with_results, 'NCT2': record('NCT2')}))
+    path = tmp_path / 'r.jsonl'
+    n, missing = RF.fetch_records(['NCT1', 'NCT2', 'NCT3'], str(path))
+    assert n == 3 and missing == ['NCT3']
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [s['protocolSection']['identificationModule']['nctId'] for s in lines] == ['NCT1', 'NCT2']
+    assert all('resultsSection' not in s for s in lines)
+    assert RF.fetch_records(['NCT1', 'NCT2'], str(path)) == (0, [])
+
+
+def test_fetch_records_raises_instead_of_skipping_a_batch(tmp_path, monkeypatch):
+    fake = FakeRequests({'NCT1': record('NCT1'), 'NCT2': record('NCT2')}, fail={'NCT2'})
+    monkeypatch.setitem(sys.modules, 'requests', fake)
+    monkeypatch.setattr(RF.time, 'sleep', lambda s: None)
+    path = tmp_path / 'r.jsonl'
+    with pytest.raises(RuntimeError, match='rerun to continue'):
+        RF.fetch_records(['NCT1', 'NCT2'], str(path), batch=1)
+    assert RF.record_ids([str(path)]) == {'NCT1'}  # the batch before the failure is kept
+    assert fake.calls == 1 + 5

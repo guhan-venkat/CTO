@@ -8,7 +8,9 @@ dates, number of arms, data monitoring committee, FDA-regulated drug, and sponso
 Never read: the results section, overall status, why stopped, completion dates, enrollment and locations. Records are
 the current version, not the one first registered, and sponsors edit them after a trial ends, so sentences with words
 that describe what happened later ("terminated", "enrollment was closed", "results", ...) are dropped from the free
-text before it is used.
+text before it is used. The eligibility criteria and the two titles are not filtered by default, and the outcome counts
+and time frames are also the current version; sanitized=TEXT filters every text field, and outcomes=False drops the
+outcome fields altogether, for checking how much they matter.
 """
 import json
 import os
@@ -42,18 +44,23 @@ TITLE_PATTERNS = {
     'extension': 'extension|long[- ]term', 'safety': 'safety', 'pk': 'pharmacokinetic|bioequivalence|bioavailability',
     'combo': r'\bcombination|\bplus\b', 'versus': r'\bvs\.?\b|versus|compared', 'healthy': 'healthy',
     'pilot': 'pilot|feasibility', 'region': r'japanese|chinese|korean|taiwan|indian|asian|china|japan|korea',
-    'formulation': r'\bxr\b|\bsr\b|\ber\b|extended[- ]release|formulation|patch|depot|once[- ]daily',
+    # 'er' as in 'drugx ER', not 'ER-positive', 'ER/PgR' or 'estrogen receptor (ER)'
+    'formulation': (r'\bxr\b|\bsr\b|(?<!receptor \()\ber\b(?![\s)\]/-]*(?:\+|positive|negative|pos\b|neg\b|'
+                    r'status\b|pg?r\b|(?:and|or|and/or)\s+pg?r\b))|extended[- ]release|formulation|patch|depot|'
+                    r'once[- ]daily'),
     'noninf': 'non-?inferiority|equivalence', 'maint': 'maintenance', 'adjuvant': 'adjuvant',
     'pediatric': 'pediatric|paediatric|children',
 }
 TRUE_FALSE = {'t': 1.0, 'true': 1.0, 'f': 0.0, 'false': 0.0}
 PHASE_NUMBER = {'I': 1, 'II': 2, 'III': 3}
 
+# Word boundaries keep "determination", "yearly", "clearly" and "disclosed" from matching.
 POST_HOC = re.compile(
-    r'terminat|stopped|halt|suspend|withdr[ae]w|closed|discontinu|prematur|early|accru|enrol+ed|'
-    r'enrol+ment (was|is) (complete|closed)|recruit(ed|ment (was|is|has))|results|was completed|'
-    r'has been completed|were (randomi[sz]ed|treated|included)|sponsor decision|business|futil|'
-    r'interim analysis (showed|demonstrated)|lack of efficacy|no longer', re.I)
+    r'\bterminat|\bstopped\b|\bhalt(?:s|ed|ing)?\b|\bsuspend(?:s|ed|ing)?\b|\bwithdr[ae]w|\bclosed\b|\bdiscontinu|'
+    r'\bprematur|\bearly\b|\baccru|\benrol+ed\b|\benrol+ment (was|is) (complete|closed)|'
+    r'\brecruit(ed\b|ment (was|is|has)\b)|\bresults\b|\bwas completed\b|\bhas been completed\b|'
+    r'\bwere (randomi[sz]ed|treated|included)\b|\bsponsor decision|\bbusiness|\bfutil|'
+    r'\binterim analysis (showed|demonstrated)|\black of efficacy|\bno longer\b', re.I)
 TEXT = ['primary_text', 'secondary_text', 'summary', 'keywords', 'conditions_txt', 'iv_names', 'cond_mesh', 'cond_anc',
         'iv_mesh', 'iv_anc', 'detailed', 'arm_desc', 'iv_desc', 'criteria', 'official_title', 'brief_title']
 SANITIZED = ['primary_text', 'secondary_text', 'summary', 'detailed', 'arm_desc', 'iv_desc', 'keywords']
@@ -78,6 +85,12 @@ def timeframe_days(text):
         v = float(m.group(1)) * _DURATION_DAYS[m.group(2)]
         best = v if np.isnan(best) else max(best, v)
     return best
+
+
+def _nanmax(values):
+    """Largest non-NaN value, or NaN; unlike max(), the result does not depend on where a NaN sits."""
+    values = [v for v in values if not np.isnan(v)]
+    return max(values) if values else np.nan
 
 
 def age_years(text):
@@ -119,7 +132,7 @@ def parse_record(study):
         'arm_exp_n': float(sum(t == 'EXPERIMENTAL' for t in arm_types)),
         'iv_types': ' '.join(sorted({i.get('type', '') for i in interventions})),
         'n_primary': len(primary), 'n_secondary': len(secondary),
-        'primary_tf_days': max([timeframe_days(o.get('timeFrame', '')) for o in primary] + [-1.0]) if primary else np.nan,
+        'primary_tf_days': _nanmax(timeframe_days(o.get('timeFrame', '')) for o in primary),
         'primary_text': ' | '.join((o.get('measure', '') + ' ' + o.get('description', '')) for o in primary),
         'secondary_text': ' | '.join(o.get('measure', '') for o in secondary),
         'sex': eligibility.get('sex', 'NA'), 'healthy': float(bool(eligibility.get('healthyVolunteers', False))),
@@ -162,22 +175,34 @@ def record_ids(paths):
 
 
 def fetch_records(nct_ids, path, batch=200):
-    """Append the v2 records of the trials in nct_ids that are not yet in the JSONL file at path."""
+    """Append the v2 records of the trials in nct_ids that are not yet in the JSONL file at path, without their results
+    section. Returns the number requested and the IDs ClinicalTrials.gov returned no record for. A batch that still
+    fails after five tries raises; the records written before it are kept, so a rerun continues where it stopped."""
     import requests
     todo = sorted(set(nct_ids) - (record_ids([path]) if os.path.exists(path) else set()))
+    got = set()
     with open(path, 'a') as f:
         for b in range(0, len(todo), batch):
-            params = {'filter.ids': ','.join(todo[b:b + batch]), 'pageSize': 1000, 'format': 'json'}
+            ids = todo[b:b + batch]
+            params = {'filter.ids': ','.join(ids), 'pageSize': 1000, 'format': 'json'}
+            error = None
             for attempt in range(5):
                 try:
                     r = requests.get('https://clinicaltrials.gov/api/v2/studies', params=params, timeout=90)
                     r.raise_for_status()
-                    for s in r.json()['studies']:
-                        f.write(json.dumps(s) + '\n')
+                    studies = r.json()['studies']
                     break
-                except (requests.RequestException, ValueError, KeyError):
+                except (requests.RequestException, ValueError, KeyError) as e:
+                    error = e
                     time.sleep(5 * (attempt + 1))
-    return len(todo)
+            else:
+                raise RuntimeError(f'ClinicalTrials.gov failed 5 times for {len(ids)} trials ({ids[0]} to {ids[-1]}): '
+                                   f'{error!r}. Records fetched so far are kept; rerun to continue.')
+            for st in studies:
+                f.write(json.dumps({k: v for k, v in st.items() if k != 'resultsSection'}) + '\n')
+                got.add(st['protocolSection']['identificationModule']['nctId'])
+            f.flush()
+    return len(todo), sorted(set(todo) - got)
 
 
 def load_studies(data_path):
@@ -189,16 +214,21 @@ def load_studies(data_path):
     return s
 
 
-def text_fields(nct_ids, records):
-    """Free-text fields per trial, post-hoc sentences removed; empty for trials without a record."""
+def text_fields(nct_ids, records, sanitized=SANITIZED):
+    """Free-text fields per trial, post-hoc sentences removed from the fields in sanitized; empty for trials without
+    a record."""
     r = records.reindex(nct_ids.values)[TEXT].fillna('')
-    for c in SANITIZED:
+    for c in sanitized:
         r[c] = r[c].map(sanitize)
     return {c: pd.Series(r[c].values, index=nct_ids.index) for c in TEXT}
 
 
-def structured(trials, records, studies):
-    """Numeric features for trials (a frame with nct_id and phase I, II or III), one row per trial row."""
+OUTCOME_FIELDS = ['n_primary', 'n_secondary', 'primary_tf_log']
+
+
+def structured(trials, records, studies, sanitized=SANITIZED, outcomes=True):
+    """Numeric features for trials (a frame with nct_id and phase I, II or III), one row per trial row. outcomes=False
+    leaves out the outcome counts and time frame."""
     s = studies.drop_duplicates('nct_id').set_index('nct_id').reindex(trials.nct_id.values)
     X = pd.DataFrame(index=trials.index)
     X['phase'] = trials.phase.map(PHASE_NUMBER).astype(float)
@@ -223,7 +253,7 @@ def structured(trials, records, studies):
     for t in INTERVENTION_TYPES:
         X[f'iv_{t}'] = r.iv_types.fillna('').str.contains(t).values.astype(float)
 
-    T = text_fields(trials.nct_id, records)
+    T = text_fields(trials.nct_id, records, sanitized)
     criteria = T['criteria'].str.lower()
     inclusion = criteria.str.split('exclusion criteria').str[0].fillna('')
     exclusion = criteria.str.split('exclusion criteria').str[1:].str.join(' ').fillna('')
@@ -233,13 +263,14 @@ def structured(trials, records, studies):
     title = (T['official_title'] + ' ' + T['brief_title']).str.lower()
     for name, pattern in TITLE_PATTERNS.items():
         X[f't_{name}'] = title.str.contains(pattern).astype(float)
-    return X
+    return X if outcomes else X.drop(columns=OUTCOME_FIELDS)
 
 
-def text_channels(trials, records):
-    """The free-text fields the model scores, one string per trial row."""
-    T = text_fields(trials.nct_id, records)
-    return {
+def text_channels(trials, records, sanitized=SANITIZED, outcomes=True):
+    """The free-text fields the model scores, one string per trial row (without the two outcome fields if
+    outcomes=False)."""
+    T = text_fields(trials.nct_id, records, sanitized)
+    channels = {
         'criteria': T['criteria'],
         'title': T['official_title'] + ' ' + T['brief_title'],
         'primary': T['primary_text'],
@@ -249,3 +280,6 @@ def text_channels(trials, records):
         'drug': T['iv_names'] + ' ; ' + T['iv_mesh'] + ' ; ' + T['iv_anc'],
         'arms': T['arm_desc'] + ' ' + T['iv_desc'],
     }
+    if not outcomes:
+        del channels['primary'], channels['secondary']
+    return channels
