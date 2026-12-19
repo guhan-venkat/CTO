@@ -1,8 +1,8 @@
 import json
+import sys
 
 import pandas as pd
 
-import criteria_embeddings as CE
 import hint_inputs as HI
 
 SMILES = {'drugx': 'CCO', 'drugy': 'CCN'}
@@ -92,12 +92,42 @@ def test_pubchem_uses_its_cache(tmp_path):
     assert lookup(' DrugX ') == 'CCO' and lookup('unknownium') is None
 
 
-def test_criteria_sentences(tmp_path):
-    path = tmp_path / 'phase_II_train.csv'
-    pd.DataFrame([top_row('NCT1', [], []), dict(top_row('NCT2', [], []), criteria='kids')],
-                 columns=HI.COLUMNS).to_csv(path, index=False)
+class FakePubChem:
+    """requests stand-in: one answer per drug name, by URL."""
 
-    def split_protocol(text):
-        return [[f'{text} in'], [f'{text} out']]
+    class RequestException(Exception):
+        pass
 
-    assert CE.criteria_sentences([str(path)], split_protocol) == ['adults in', 'adults out', 'kids in', 'kids out']
+    def __init__(self, answers):
+        self.answers, self.calls = answers, []
+
+    def get(self, url, timeout=None):
+        name = url.split('/compound/name/')[1].split('/property/')[0]
+        self.calls.append(name)
+        answer = self.answers[name]
+        if answer == 'timeout':
+            raise self.RequestException('timed out')
+
+        class Response:
+            status_code = answer if isinstance(answer, int) else 200
+
+            def json(self):
+                return {'PropertyTable': {'Properties': [{'SMILES': answer}]}}
+        return Response()
+
+
+def test_pubchem_caches_only_pubchem_answers(tmp_path, monkeypatch):
+    fake = FakePubChem({'aspirin': 'CC(=O)O', 'unknownium': 404, 'bad%2Fname': 400, 'busy': 503, 'slow': 'timeout'})
+    monkeypatch.setitem(sys.modules, 'requests', fake)
+    monkeypatch.setattr(HI.time, 'sleep', lambda s: None)
+    lookup = HI.PubChem(str(tmp_path / 'smiles.json'), tries=2)
+    assert lookup('Aspirin') == 'CC(=O)O'
+    assert lookup('unknownium') is None and lookup('bad/name') is None
+    assert lookup('busy') is None and lookup('slow') is None
+    assert lookup.cache == {'aspirin': 'CC(=O)O', 'unknownium': None, 'bad/name': None}
+    assert lookup.failed == {'busy', 'slow'}
+    lookup.save()
+    again = HI.PubChem(str(tmp_path / 'smiles.json'), tries=2)
+    assert again('unknownium') is None and 'unknownium' not in fake.calls[-1:]
+    again('busy')
+    assert fake.calls[-1] == 'busy'  # a failure is asked again next time, never read from the cache

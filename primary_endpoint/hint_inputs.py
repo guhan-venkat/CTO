@@ -24,6 +24,7 @@ import ast
 import json
 import os
 import re
+import sys
 import time
 import urllib.parse
 
@@ -34,7 +35,8 @@ NOT_A_DRUG = re.compile(r'placebo|saline|vehicle', re.I)
 
 
 def disease_to_icd(hint_path):
-    """Disease name (lower case) to its ICD code list, from every TOP file; the first pairing seen wins."""
+    """Disease name (lower case) to its ICD code list, from every TOP file; the first pairing seen wins. This reads
+    TOP's test files too, for their disease and ICD pairs only, never their labels."""
     d2i = {}
     for phase in ['I', 'II', 'III']:
         for split in ['train', 'valid', 'test']:
@@ -51,11 +53,19 @@ def disease_to_icd(hint_path):
 
 
 class PubChem:
-    """SMILES lookups by drug name, cached in a JSON file (unknown names are cached as null)."""
+    """SMILES lookups by drug name, cached in a JSON file.
 
-    def __init__(self, cache_path):
+    Only PubChem's own answers are cached: a SMILES string, or null when PubChem says it has no such compound (404) or
+    cannot read the name (400). A lookup that keeps failing for any other reason (timeout, rate limit, server error) is
+    not cached and its name is added to failed, so callers can refuse to write files that would silently drop the
+    trial. Names are URL-encoded whole, so a '/' in a name stays part of the name.
+    """
+
+    def __init__(self, cache_path, tries=4):
         self.cache_path = cache_path
+        self.tries = tries
         self.cache = {}
+        self.failed = set()
         if cache_path and os.path.exists(cache_path):
             with open(cache_path) as f:
                 self.cache = json.load(f)
@@ -65,28 +75,34 @@ class PubChem:
             with open(self.cache_path, 'w') as f:
                 json.dump(self.cache, f)
 
+    def lookup(self, key):
+        """(answered, smiles): answered is False if PubChem never gave a usable answer."""
+        import requests
+        url = ('https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/' + urllib.parse.quote(key, safe='')
+               + '/property/IsomericSMILES/JSON')
+        for attempt in range(self.tries):
+            try:
+                r = requests.get(url, timeout=20)
+                if r.status_code in (400, 404):
+                    return True, None
+                if r.status_code == 200:
+                    props = r.json()['PropertyTable']['Properties'][0]
+                    return True, props.get('IsomericSMILES') or props.get('SMILES')
+            except (requests.RequestException, ValueError, KeyError, IndexError):
+                pass
+            time.sleep(2 ** attempt)
+        return False, None
+
     def __call__(self, name):
         key = name.lower().strip()
         if key in self.cache:
             return self.cache[key]
-        import requests
-        url = ('https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/' + urllib.parse.quote(key)
-               + '/property/IsomericSMILES/JSON')
-        smiles = None
-        for attempt in range(3):
-            try:
-                r = requests.get(url, timeout=20)
-                if r.status_code == 404:
-                    break
-                if r.status_code == 200:
-                    props = r.json()['PropertyTable']['Properties'][0]
-                    smiles = props.get('IsomericSMILES') or props.get('SMILES')
-                    break
-            except (requests.RequestException, ValueError, KeyError, IndexError):
-                pass
-            time.sleep(1 + attempt)
-        self.cache[key] = smiles
+        answered, smiles = self.lookup(key)
         time.sleep(0.22)  # PubChem allows 5 requests a second
+        if not answered:
+            self.failed.add(key)
+            return None
+        self.cache[key] = smiles
         return smiles
 
 
@@ -204,6 +220,10 @@ def main():
         files = score_files(trials, read_records(args.records, set(trials.nct_id)), d2i, smiles_of)
         names = {phase: f'{args.name}_phase_{phase}.csv' for phase in files}
     smiles_of.save()
+    if smiles_of.failed:
+        sys.exit(f'PubChem lookups failed for {len(smiles_of.failed)} drug names (first: '
+                 f'{", ".join(sorted(smiles_of.failed)[:5])}); nothing written. The answers so far are cached, so a '
+                 'rerun only retries those.')
     for phase, df in files.items():
         df.to_csv(os.path.join(args.save_dir, names[phase]), index=False)
         print(phase, len(df), 'rows')
