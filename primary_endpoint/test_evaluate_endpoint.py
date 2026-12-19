@@ -52,3 +52,28 @@ def test_compare_does_not_depend_on_row_order():
     a = EV.compare(df, 'a', 'b', resamples=200)
     b = EV.compare(df.sample(frac=1, random_state=0), 'a', 'b', resamples=200)
     assert a == b
+
+
+def test_main_scores_another_label_column(tmp_path):
+    df = frame()
+    labels = df[['nct_id', 'label']].assign(second=1 - df.label)
+    labels.loc[:9, 'second'] = np.nan  # trials without the second label are skipped
+    labels.to_csv(tmp_path / 'labels.csv', index=False)
+    df[['nct_id', 'phase', 'a', 'b']].to_csv(tmp_path / 'preds.csv', index=False)
+    args = ['--labels', str(tmp_path / 'labels.csv'), '--predictions', str(tmp_path / 'preds.csv'),
+            '--compare', 'a:b', '--resamples', '50']
+    EV.main(args + ['--save_path', str(tmp_path / 'one.csv')])
+    EV.main(args + ['--label_column', 'second', '--save_path', str(tmp_path / 'two.csv')])
+    one, two = pd.read_csv(tmp_path / 'one.csv'), pd.read_csv(tmp_path / 'two.csv')
+    assert one.n.iloc[0] == 120 and two.n.iloc[0] == 110
+    assert one.auc_model.iloc[0] > 0.5 > two.auc_model.iloc[0]
+
+
+def test_main_needs_predictions_and_a_known_column(tmp_path):
+    frame()[['nct_id', 'label']].to_csv(tmp_path / 'labels.csv', index=False)
+    with pytest.raises(SystemExit):
+        EV.main(['--labels', str(tmp_path / 'labels.csv'), '--compare', 'a:b'])
+    frame()[['nct_id', 'phase', 'a', 'b']].to_csv(tmp_path / 'preds.csv', index=False)
+    with pytest.raises(SystemExit):
+        EV.main(['--labels', str(tmp_path / 'labels.csv'), '--predictions', str(tmp_path / 'preds.csv'),
+                 '--compare', 'a:b', '--label_column', 'missing'])

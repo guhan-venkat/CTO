@@ -1,4 +1,4 @@
-"""ROC-AUC of trial-outcome predictions against primary-endpoint labels, with paired bootstrap intervals.
+"""ROC-AUC of trial-outcome predictions against a label column, with paired bootstrap intervals.
 
     python primary_endpoint/evaluate_endpoint.py --labels primary_endpoint/trials/endpoint_fresh.csv \\
         --predictions registry_predictions.csv \\
@@ -9,7 +9,10 @@
 endpoint_label). --hint takes name=glob pairs of train_hint.py outputs; the seeds a glob matches are averaged per trial
 and phase. --compare a:b reports AUC(b) - AUC(a) with a 95% interval from 2,000 paired resamples of trials, on the
 trials both models scored, pooled and per phase. Rows are ordered by nct_id and phase before resampling, so the
-intervals do not depend on file order.
+intervals do not depend on file order. --label_column scores against another column of --labels than label, such as
+cto_label in the trial lists or a label variant (label_superiority, label_first); trials without that label are
+skipped. A phase row needs at least 30 trials and both classes; the Phase I rows of the fresh set (33 trials, 5 of
+them HINT-readable) are at or under that size, so read them as very wide or missing.
 """
 import argparse
 import glob
@@ -57,17 +60,24 @@ def compare(df, a, b, resamples=2000):
     return rows
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--labels', required=True, help='CSV with nct_id and label')
+    parser.add_argument('--labels', required=True, help='CSV with nct_id and a label column')
+    parser.add_argument('--label_column', default='label', help='column of --labels to score against')
     parser.add_argument('--predictions', nargs='*', default=[], help='CSVs with nct_id, phase and model columns')
     parser.add_argument('--hint', nargs='*', default=[], help='name=glob of train_hint.py outputs')
     parser.add_argument('--compare', nargs='+', required=True, help='a:b pairs, reported as AUC(b) - AUC(a)')
     parser.add_argument('--resamples', type=int, default=2000)
     parser.add_argument('--save_path')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not args.predictions and not args.hint:
+        parser.error('give --predictions, --hint or both')
 
-    labels = pd.read_csv(args.labels)[['nct_id', 'label']].drop_duplicates('nct_id')
+    labels = pd.read_csv(args.labels).drop_duplicates('nct_id')
+    if args.label_column not in labels:
+        parser.error(f'{args.labels} has no column {args.label_column}')
+    labels = labels[['nct_id', args.label_column]].rename(columns={args.label_column: 'label'}).dropna()
+    labels['label'] = labels.label.astype(int)
     df = None
     tables = [pd.read_csv(p) for p in args.predictions]
     tables += [average_seeds(pattern, name) for name, pattern in (h.split('=', 1) for h in args.hint)]
