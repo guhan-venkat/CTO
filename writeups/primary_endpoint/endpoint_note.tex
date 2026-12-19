@@ -1,0 +1,252 @@
+\documentclass{article}
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,margin=0pt}
+\setlist{itemsep=2pt,topsep=3pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+
+\begin{document}
+
+\begin{center}
+{\LARGE Training trial-outcome models on primary-endpoint results\par}
+\end{center}
+
+\section*{Summary}
+TOP's label counts two different things as failure: trials that stopped early, mostly for operational reasons, and
+trials that finished but missed their primary endpoint. A model trained on that label mostly learns to spot the first
+kind, but most of the ranking errors left for a strong model are the second kind. So I trained a model directly on
+whether earlier trials met their primary endpoint, using the p-values those trials posted on ClinicalTrials.gov, and
+tested it on 924 trials whose results were first posted after my data snapshot, so no model could have seen them.
+\begin{itemize}[leftmargin=14pt]
+\item Training on the endpoint makes the model better. Same model, same features, only the training label changed:
+      ROC-AUC went from 0.688 to 0.723 (+0.035, 95\% CI [0.008, 0.060]) on the 924 fresh trials.
+\item The gain is largest in Phase II (+0.065 [0.017, 0.115]), where TOP's label is most mixed.
+\item It is well ahead of HINT, even when HINT gets the same labels. On the 277 fresh trials HINT can read, it scores
+      0.715 against 0.544 for HINT retrained from scratch on the same endpoint labels (+0.171 [0.109, 0.231]).
+\end{itemize}
+Every comparison was pre-registered and scored once. TOP's test set was not used, so none of this is a TOP benchmark
+number.
+
+\section*{What TOP's label is measuring}
+
+On TOP's training and validation trials, I checked each label against the trial's status on ClinicalTrials.gov. Two
+patterns account for almost all of it. First, 96\% of trials that were terminated, withdrawn or suspended are labeled
+failure (1,867 of 1,939), whatever the reason they stopped. Second, among trials that completed, the label tracks
+whether the primary endpoint was met. Figure~\ref{fig:agree} shows this using CTO's own labeling functions: on completed
+trials, CTO's p-value vote (any primary-outcome p-value below 0.05) ranks TOP's label at 0.83, 0.81 and 0.85 ROC-AUC in
+Phases I, II and III, while linkage to a next-phase trial reaches only 0.56 to 0.58 and ``results posted'' is near
+chance.
+
+Completed-but-failed trials are not a corner case. They are 51\% of all failures in TOP's training data (34\% in Phase I,
+50\% in Phase II, 62\% in Phase III). So TOP's label is roughly ``stopped, or finished without meeting the primary
+endpoint''. Those are two different questions, and a model trained on the mixed label has to learn both from one target.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{figs/fig2_label_agreement.pdf}
+\caption{Among completed TOP training and validation trials, TOP's label follows the primary-endpoint result, not
+program continuation. ROC-AUC of three CTO labeling functions against TOP's label, on the trials where each function
+votes (coverage of the p-value vote: 4\%, 17\%, 38\% by phase).}
+\label{fig:agree}
+\end{figure}
+
+\section*{Where a strong model still gets it wrong}
+
+My registry model (described below) already beats HINT on TOP's test set in every phase. To see what it still gets
+wrong, I split its ranking errors by failure type on a held-out split built to look like TOP's test set (train on TOP
+trials that completed before 2010, score TOP trials that started in or after 2010, which is TOP's own split rule applied
+earlier, so TOP's test set stays untouched). A ranking error is a pair of one failure and one success where the failure
+scores at least as high.
+
+Figure~\ref{fig:anatomy} shows the result. Trials that stopped for operational reasons are already ranked well (AUC
+0.87 to 0.89 against successes for slow accrual and withdrawal). Trials that completed and missed their endpoint are
+the weakest group (AUC 0.71) and account for 60\% of all ranking errors; with stops for efficacy or safety, the efficacy
+question is about 72\% of what is left. That is the motivation for training on the endpoint directly.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{figs/fig3_error_anatomy.pdf}
+\caption{Share of the registry model's ranking errors by failure type, on the TOP-like held-out split (cut 2010; the
+2008 cut gives 60\% and 12\% for the two blue bars). AUC is each failure type against all successes.}
+\label{fig:anatomy}
+\end{figure}
+
+\section*{What I did}
+
+\subsection*{The endpoint label}
+For each trial with posted results, I take the first outcome listed as PRIMARY in the ClinicalTrials.gov v2 API
+(resultsSection.outcomeMeasuresModule) that reports at least one analysis with a parseable p-value. The label is 1 if
+the smallest p-value among that outcome's analyses is below 0.05, and 0 otherwise (``$<$0.001'' is read as just under
+0.001). Trials that report no primary p-value, which includes many single-arm trials, are left out. I fixed the rule
+before looking at any outcome so it could not be tuned. It is crude on purpose, and its limits are listed at the end.
+
+\subsection*{Training data}
+Only trials that a forecaster could have learned from before TOP's test period: TOP's training and validation trials,
+plus CTO trials outside TOP that started before 2014. Of these, 5,112 have a primary p-value (60\% significant). TOP's
+test trials are excluded.
+
+\subsection*{The fresh test set}
+I wrote the definition down before fetching any record: every interventional drug or biologic trial in Phase I, II or
+III whose results were first posted after 2024-10-02, the last results date in my registry snapshot. The
+ClinicalTrials.gov query was:
+\begin{center}\small\ttfamily
+AREA[ResultsFirstPostDate]RANGE[2024-10-03,MAX] AND AREA[Phase](PHASE1 OR PHASE2 OR PHASE3)\\
+AND AREA[InterventionType](DRUG OR BIOLOGICAL) AND AREA[StudyType]INTERVENTIONAL
+\end{center}
+That returned 6,211 trials on 2026-10-30. I removed trials in any TOP split, in CTO's human-labeled set, or in any set I
+had used before, trials with combined phases, and trials that started before 2014 (so none could also be a training
+trial). 924 report a primary p-value (Phase II 410, Phase III 481, Phase I 33; 56\% significant). HINT needs at least
+one drug SMILES and one ICD code, which 277 of them have. Features come from each trial's registration record with the
+results section removed, and the labels stayed sealed until the single scoring run.
+
+\subsection*{Models and what changes between arms}
+The registry model is gradient-boosted trees (scikit-learn HistGradientBoostingClassifier, 5 seeds averaged) on 84
+structured fields from the registration record (sponsor class and collaborators, design, masking, arms, intervention
+types, outcome counts, eligibility, data monitoring; no enrollment, since TOP's enrollment field is mostly the actual
+enrollment), plus one score per text field (eligibility criteria, titles, primary and secondary outcomes, summary,
+conditions, interventions, arm descriptions), each from a TF-IDF logistic regression fit out-of-fold on the training
+rows. Sentences containing post-hoc words such as ``terminated'' are removed first. The two arms use identical features
+and code:
+\begin{itemize}[leftmargin=14pt]
+\item TOP label: trained on TOP's training and validation trials, plus pre-2014 CTO trials with a soft label (weight
+      0.25).
+\item Endpoint label: the text scores and the trees are fit on the 5,112 endpoint labels instead.
+\end{itemize}
+
+HINT is retrained from scratch for every arm with the per-phase settings in its repository (learn\_phase*.py at commit
+8dc0497: 5 epochs, batch 32, learning rate $10^{-3}$, $3\times10^{-4}$, $10^{-3}$ for Phases I, II, III,
+ADMET-pretrained molecule encoder, last-epoch model kept), 3 seeds, predictions averaged. HINT's inputs and code are
+unchanged; nothing is attached to an already trained model. The arms differ only in the training file:
+\begin{itemize}[leftmargin=14pt]
+\item TOP label: TOP's standard training split (the HINT everyone compares against).
+\item Endpoint label: the endpoint-labeled training trials HINT can read, 3,003 of the 5,112 (1,672 TOP trials with
+      HINT's own input rows, plus 1,331 non-TOP trials whose SMILES and ICD codes I built the same way as for the
+      fresh set).
+\end{itemize}
+The criteria-embedding file in HINT's repository at that commit (data/sentence2embedding.pkl) is empty, so the criteria
+branch receives zeros. I rebuilt it with HINT's own recipe (BioBERT v1.1, mean of last-layer token vectors, HINT's
+sentence splitting; 393,277 sentences) and use it in every HINT arm here. All HINT runs ran together in one environment
+(2-core CPU containers on Modal, PyTorch 2.11).
+
+\subsection*{Evaluation}
+ROC-AUC on the fresh trials, pooled over phases and per phase, with paired bootstrap 95\% confidence intervals (2,000
+resamples of trials). Each comparison and its pass rule (interval above zero) was written into a protocol file and
+hashed before the fresh labels were read. Before each confirmatory run I ran the same comparison on a development set
+(3,271 post-2014 trials with an endpoint label whose results were already in my snapshot; 908 of them HINT-readable),
+to check the pipeline and get an expected effect size.
+
+\section*{Results}
+
+\subsection*{The registry model gets better when trained on the endpoint}
+
+\begin{table}[h]
+\centering\small
+\begin{tabular}{lccc}
+\toprule
+ROC-AUC on 924 fresh trials & Phase II (410) & Phase III (481) & All (924) \\
+\midrule
+Registry model, TOP label & 0.625 & 0.690 & 0.688 \\
+Registry model, endpoint label & 0.690 & 0.709 & 0.723 \\
+\midrule
+Endpoint minus TOP label & +0.065 [0.017, 0.115] & +0.018 [$-$0.015, 0.051] & +0.035 [0.008, 0.060] \\
+\bottomrule
+\end{tabular}
+\caption{Same model, same features, different training label. Pre-registered and scored once. The development set had
+predicted +0.037 [0.023, 0.051].}
+\label{tab:reg}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{figs/fig4_registry_label.pdf}
+\caption{Left: ROC-AUC of the registry model trained on each label. Right: the difference with its 95\% interval. The
+gray row is the development set, run before the protocol was frozen; the fresh-set estimate landed almost exactly on
+it.}
+\label{fig:reg}
+\end{figure}
+
+The gain is largest in Phase II, where TOP's label is most mixed (half of Phase II failures completed). In Phase III the
+point estimate is positive but the interval includes zero.
+
+\subsection*{The registry model is well ahead of HINT}
+
+\begin{table}[h]
+\centering\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lccc}
+\toprule
+ROC-AUC, 277 fresh trials & Phase II (110) & Phase III (162) & All (277) \\
+\midrule
+HINT, TOP label & 0.505 & 0.567 & 0.539 \\
+HINT, endpoint label & 0.566 & 0.544 & 0.544 \\
+Registry model, TOP label & 0.547 & 0.645 & 0.643 \\
+Registry model, endpoint label & 0.652 & 0.694 & 0.715 \\
+\midrule
+Registry (endpoint) minus HINT (endpoint) & +0.086 [$-$0.010, 0.184] & +0.149 [0.074, 0.233] & +0.171 [0.109, 0.231] \\
+Registry (endpoint) minus HINT (TOP label) & +0.146 [0.042, 0.256] & +0.127 [0.043, 0.211] & +0.176 [0.114, 0.238] \\
+\bottomrule
+\end{tabular}
+\caption{The 277 fresh trials HINT can read. HINT is retrained from scratch for each label with its repository
+settings and rebuilt criteria embeddings, three seeds averaged. The registry rows are the predictions from
+Table~\ref{tab:reg}, unchanged, restricted to these 277 trials. Pre-registered; on the development set (908
+HINT-readable trials) the first difference was +0.077 [0.042, 0.112].}
+\label{tab:hint}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.82\linewidth]{figs/fig5_registry_vs_hint.pdf}
+\caption{Both models trained on the same endpoint labels and scored on the same 277 fresh trials.}
+\label{fig:hint}
+\end{figure}
+
+With the same endpoint labels, the registry model beats HINT by 0.171 pooled and by 0.149 in Phase III. In Phase II
+the interval just includes zero, with 110 trials. Against HINT trained on TOP's label, the standard setup, the gap is
++0.176. That replaces the 0.159 gap from my October note, which used HINT's released, empty criteria-embedding file,
+so the gap holds with the embeddings fixed.
+
+\section*{What I think this means}
+\begin{enumerate}[leftmargin=16pt]
+\item The endpoint is the right training target for the efficacy question, and the inputs matter as much as the label.
+      The registry model sees what a trial measures (its primary and secondary outcome descriptions), how it is
+      designed (randomization, masking, arms and comparators), who runs it, and its eligibility text. HINT sees the
+      drug's molecular structure, the disease codes and the eligibility criteria. Given the same endpoint labels, the
+      model that can read the outcomes and the design is 0.17 ahead, so I think the gain comes from the label and the
+      information together.
+\item It fits a pattern in my own experiments. Every large gain I have found on this problem came from giving a model
+      new information (registration fields, outcome text, now the endpoint as a target), and none came from changing
+      the architecture.
+\item It could be a useful addition to CTO. CTO already has the p-value labeling function, and on completed trials it
+      is what TOP's label follows. A released label that keeps ``did the trial finish'' separate from ``did it meet its
+      primary endpoint'' would let people train on the efficacy question directly, and these results suggest it is
+      worth having as its own target.
+\end{enumerate}
+
+\section*{Limitations and test history}
+\begin{itemize}[leftmargin=14pt]
+\item The label is ``first reported primary p-value below 0.05'', not ``the trial succeeded''. It ignores the direction
+      of the effect, non-inferiority margins, and which outcome the sponsor treated as primary when several are listed.
+      Trials without a primary p-value are left out on both the training and the test side, so the result covers
+      trials that run a formal comparison.
+\item Phase I is not tested. Only 33 fresh Phase I trials report a primary p-value (5 of them HINT-readable).
+\item The HINT comparison is smaller: 277 trials, limited to those with a SMILES string and an ICD code. In Phase II
+      alone (110 trials) the interval includes zero.
+\item Registration fields come from the current record, not the version first registered (the ClinicalTrials.gov
+      history endpoint refuses automated requests). The results section is removed and post-hoc sentences are
+      filtered, but a field edited after the trial started could still carry a trace of the outcome.
+\item The fresh set was scored once in October for the registry comparison. The HINT arms retrained on the endpoint
+      label were scored on it later under their own frozen protocol, with the registry predictions unchanged. TOP's
+      test set was not used.
+\item This is not a TOP number. HINT was designed for TOP's label. Scoring TOP-trained HINT on the endpoint question
+      says it transfers poorly to that question, not that it is a weak TOP model.
+\end{itemize}
+
+\end{document}
