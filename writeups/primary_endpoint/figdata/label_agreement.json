@@ -1,0 +1,59 @@
+{
+ "I": {
+  "n_completed": 791,
+  "top_success_rate": 0.788,
+  "pvalues": {
+   "coverage": 0.04,
+   "n": 32,
+   "auc": 0.833
+  },
+  "linkage": {
+   "coverage": 0.762,
+   "n": 603,
+   "auc": 0.562
+  },
+  "results_reported": {
+   "coverage": 1.0,
+   "n": 791,
+   "auc": 0.49
+  }
+ },
+ "II": {
+  "n_completed": 3170,
+  "top_success_rate": 0.633,
+  "pvalues": {
+   "coverage": 0.167,
+   "n": 528,
+   "auc": 0.813
+  },
+  "linkage": {
+   "coverage": 0.803,
+   "n": 2547,
+   "auc": 0.571
+  },
+  "results_reported": {
+   "coverage": 1.0,
+   "n": 3170,
+   "auc": 0.554
+  }
+ },
+ "III": {
+  "n_completed": 2924,
+  "top_success_rate": 0.75,
+  "pvalues": {
+   "coverage": 0.381,
+   "n": 1115,
+   "auc": 0.855
+  },
+  "linkage": {
+   "coverage": 0.752,
+   "n": 2200,
+   "auc": 0.581
+  },
+  "results_reported": {
+   "coverage": 1.0,
+   "n": 2924,
+   "auc": 0.583
+  }
+ }
+}

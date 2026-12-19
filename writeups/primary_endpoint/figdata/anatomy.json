@@ -1,0 +1,90 @@
+{
+ "2008": {
+  "completed_fail": {
+   "n": 642,
+   "auc_vs_success": 0.659,
+   "misordered": 504496,
+   "share": 0.597
+  },
+  "other_status": {
+   "n": 30,
+   "auc_vs_success": 0.882,
+   "misordered": 8142,
+   "share": 0.01
+  },
+  "term_accrual": {
+   "n": 357,
+   "auc_vs_success": 0.846,
+   "misordered": 126317,
+   "share": 0.149
+  },
+  "term_business": {
+   "n": 31,
+   "auc_vs_success": 0.806,
+   "misordered": 13836,
+   "share": 0.016
+  },
+  "term_eff_safety": {
+   "n": 173,
+   "auc_vs_success": 0.736,
+   "misordered": 105059,
+   "share": 0.124
+  },
+  "term_other": {
+   "n": 115,
+   "auc_vs_success": 0.753,
+   "misordered": 65448,
+   "share": 0.077
+  },
+  "withdrawn": {
+   "n": 77,
+   "auc_vs_success": 0.876,
+   "misordered": 22037,
+   "share": 0.026
+  }
+ },
+ "2010": {
+  "completed_fail": {
+   "n": 375,
+   "auc_vs_success": 0.714,
+   "misordered": 160943,
+   "share": 0.601
+  },
+  "other_status": {
+   "n": 19,
+   "auc_vs_success": 0.902,
+   "misordered": 2802,
+   "share": 0.01
+  },
+  "term_accrual": {
+   "n": 174,
+   "auc_vs_success": 0.872,
+   "misordered": 33325,
+   "share": 0.124
+  },
+  "term_business": {
+   "n": 18,
+   "auc_vs_success": 0.805,
+   "misordered": 5255,
+   "share": 0.02
+  },
+  "term_eff_safety": {
+   "n": 94,
+   "auc_vs_success": 0.761,
+   "misordered": 33724,
+   "share": 0.126
+  },
+  "term_other": {
+   "n": 70,
+   "auc_vs_success": 0.76,
+   "misordered": 25181,
+   "share": 0.094
+  },
+  "withdrawn": {
+   "n": 41,
+   "auc_vs_success": 0.891,
+   "misordered": 6726,
+   "share": 0.025
+  }
+ }
+}
