@@ -4,7 +4,7 @@ numpy
 openai
 pandas
 requests
-scikit_learn
+scikit_learn>=1.6
 seaborn
 sentence_transformers
 serpapi

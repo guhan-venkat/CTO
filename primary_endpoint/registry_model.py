@@ -1,27 +1,33 @@
-"""Registry model for trial outcome, trained on TOP's label or on the primary-endpoint label.
+"""Registry model for trial outcome, trained on TOP's label, on the primary-endpoint label, or on CTO's label.
 
 Features come from each trial's registration (registry_features.py): numeric fields, plus one score per free-text field
-from a TF-IDF logistic regression fit out-of-fold on the training rows. Gradient-boosted trees
-(HistGradientBoostingClassifier, 5 seeds averaged) take both. The two models share features and code and differ only
-in the training label:
+from a TF-IDF logistic regression fit out-of-fold on the training rows, with every row of a trial in the same fold.
+Gradient-boosted trees (HistGradientBoostingClassifier, 5 seeds averaged) take both. The models share features and code
+and differ in the training label (--arms):
 
 - top_label: TOP's training and validation trials with TOP's label, plus CTO trials outside TOP that started before
   2014 with a soft label (weight 0.25). The soft label maps CTO's trial-level votes (status, p-values, results
   reported, adverse events, ...) to TOP's label; the map is fit on TOP's training and validation trials only, and votes
   about other trials or the market (linkage, stock price, news, more recent update) are left out.
 - endpoint_label: the same trials, restricted to those with a primary-endpoint label (endpoint_labels.py), one row per
-  trial.
+  trial. --endpoint_column picks a label variant (label_superiority, label_first).
+- cto_label: the same rows as top_label, with CTO's released label (pred_proba above 0.5 in phase{1,2,3}_CTO_rf.csv)
+  and weight 1; rows CTO did not label are left out.
 
-TOP's test trials are never used. For TOP trials, two extra text fields hold TOP's own inputs (its criteria text, and
-its drug, disease and ICD code strings); for every other trial they hold the registry's criteria and its intervention
-and condition terms.
+--train_on puts every arm on the same trials, one row per trial and weight 1, so that only the label differs:
+top_with_endpoint keeps TOP's training and validation trials that have an endpoint label; endpoint_trials keeps every
+training trial with an endpoint label (TOP's label for TOP trials, the soft label for the others).
+
+TOP's test trials are never used, and a scored trial may not be a training trial. For TOP trials, two extra text fields
+hold TOP's own inputs (its criteria text, and its drug, disease and ICD code strings); for every other trial they hold
+the registry's criteria and its intervention and condition terms.
 
     python primary_endpoint/registry_model.py --hint_path clinical-trial-outcome-prediction/data/ --data_path CTTI/ \\
         --cto_path cto/ --records records.jsonl --endpoint_labels primary_endpoint/trials/endpoint_train.csv \\
         --score primary_endpoint/trials/endpoint_fresh.csv --save_path predictions.csv
 
 --records takes JSONL files of ClinicalTrials.gov v2 records; --fetch_records first adds any training or scored trial
-that is missing from the first file.
+that is missing from the first file. Every scored trial needs a record.
 """
 import argparse
 import ast
@@ -32,7 +38,7 @@ from scipy import sparse
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import KFold
+from sklearn.model_selection import GroupKFold
 
 import registry_features as RF
 
@@ -51,6 +57,8 @@ WHY_STOPPED = {'accrual': r'accru|enrol|recruit', 'efficacy': r'efficacy|futil|b
                'safety': r'safety|toxic|adverse', 'business': r'business|sponsor|funding|strateg|commercial|portfolio',
                'other': '.'}
 PHASE_NAME = {1: 'I', 2: 'II', 3: 'III'}
+ARMS = ['top_label', 'endpoint_label', 'cto_label']
+TRAIN_ON = ['all', 'top_with_endpoint', 'endpoint_trials']
 
 
 def _list(s):
@@ -91,8 +99,8 @@ def cto_votes(cto_path, studies, pattern='phase{}_CTO_rf.csv'):
         e[f'st_{k}'] = status.eq(k).astype(float)
     why = e.why_stopped.fillna('').str.lower()
     done = np.zeros(len(e), bool)
-    for k, pattern in WHY_STOPPED.items():
-        hit = why.str.contains(pattern) & (why != '') & ~done
+    for k, regex in WHY_STOPPED.items():
+        hit = why.str.contains(regex) & (why != '') & ~done
         e[f'why_{k}'] = hit.astype(float)
         done |= hit.values
     e['has_results'] = e.results_first_submitted_date.notna().astype(float)
@@ -123,15 +131,25 @@ def pool_votes(votes, record_ids, top_ids):
                  & votes.nct_id.isin(record_ids)].reset_index(drop=True)
 
 
+def cto_label(votes, nct_ids, phases):
+    """CTO's released label (1 if pred_proba > 0.5) for each (trial, phase I/II/III), NaN where CTO has none."""
+    key = votes.drop_duplicates(['nct_id', 'cto_phase']).set_index(['nct_id', 'cto_phase']).pred_proba
+    p = key.reindex(pd.MultiIndex.from_arrays([np.asarray(nct_ids), np.asarray(phases.map({'I': 1, 'II': 2, 'III': 3}))]))
+    return np.where(p.isna(), np.nan, (p > 0.5).astype(float)).astype(float)
+
+
 def training_rows(top, votes, record_ids, top_ids):
-    """TOP training and validation rows, then the soft-labeled pool of earlier CTO trials outside TOP."""
+    """TOP training and validation rows, then the soft-labeled pool of earlier CTO trials outside TOP. y is TOP's
+    label (soft for the pool), y_cto CTO's released label."""
     pool = pool_votes(votes, record_ids, top_ids)
     top_rows = pd.DataFrame({'nct_id': top.nct_id, 'phase': top.phase, 'y': top.label.astype(float), 'weight': 1.0,
                              'source': 'top', 'hint_criteria': top.hint_criteria, 'hint_drugdis': top.hint_drugdis})
     pool_rows = pd.DataFrame({'nct_id': pool.nct_id, 'phase': pool.cto_phase.map(PHASE_NAME),
                               'y': soft_labels(top, votes, pool), 'weight': POOL_WEIGHT, 'source': 'pool',
                               'hint_criteria': np.nan, 'hint_drugdis': np.nan})
-    return pd.concat([top_rows, pool_rows], ignore_index=True)
+    rows = pd.concat([top_rows, pool_rows], ignore_index=True)
+    rows['y_cto'] = cto_label(votes, rows.nct_id, rows.phase) if 'pred_proba' in votes else np.nan
+    return rows
 
 
 def _expand(idx, soft, weight):
@@ -141,7 +159,15 @@ def _expand(idx, soft, weight):
             np.r_[weight[idx] * soft[idx], weight[idx] * (1 - soft[idx])])
 
 
-def _channel_scores(name, text, soft, weight, train_idx, score_idx, folds=5, seed=0):
+def oof_folds(train_idx, groups, folds=5, seed=0):
+    """Out-of-fold splits of the rows train_idx as (fit rows, held-out rows); every row of a trial (same entry in
+    groups) is on the same side, so no trial's held-out score is fit on its own label."""
+    train_idx = np.asarray(train_idx)
+    splitter = GroupKFold(n_splits=folds, shuffle=True, random_state=seed)
+    return [(train_idx[a], train_idx[b]) for a, b in splitter.split(train_idx, groups=np.asarray(groups)[train_idx])]
+
+
+def _channel_scores(name, text, soft, weight, train_idx, score_idx, groups, folds=5, seed=0):
     t = text.fillna('').values
     s = np.full(len(soft), np.nan)
 
@@ -151,20 +177,23 @@ def _channel_scores(name, text, soft, weight, train_idx, score_idx, folds=5, see
         A = v.fit_transform(t[rows])
         return v, LogisticRegression(C=1.0, max_iter=3000).fit(sparse.vstack([A, A]), y, sample_weight=w)
 
-    for a, b in KFold(folds, shuffle=True, random_state=seed).split(train_idx):
-        v, lr = fit(train_idx[a])
-        s[train_idx[b]] = lr.decision_function(v.transform(t[train_idx[b]]))
-    v, lr = fit(train_idx)
-    s[score_idx] = lr.decision_function(v.transform(t[score_idx]))
+    for fit_rows, held_rows in oof_folds(train_idx, groups, folds, seed):
+        v, lr = fit(fit_rows)
+        s[held_rows] = lr.decision_function(v.transform(t[held_rows]))
+    if len(score_idx):
+        v, lr = fit(train_idx)
+        s[score_idx] = lr.decision_function(v.transform(t[score_idx]))
     return f'txt_{name}', s
 
 
-def text_scores(channels, soft, weight, train_mask, score_mask, n_jobs=1):
-    """Out-of-fold scores for training rows and full-fit scores for scored rows, one column per text field."""
+def text_scores(channels, soft, weight, train_mask, score_mask, groups, n_jobs=1):
+    """Out-of-fold scores for training rows (folds grouped by groups, the trial IDs) and full-fit scores for scored
+    rows, one column per text field."""
     from joblib import Parallel, delayed
     train_idx = np.where(train_mask)[0]
     score_idx = np.where(score_mask & ~train_mask)[0]
-    cols = Parallel(n_jobs=n_jobs)(delayed(_channel_scores)(k, v, soft, weight, train_idx, score_idx)
+    groups = np.asarray(groups)
+    cols = Parallel(n_jobs=n_jobs)(delayed(_channel_scores)(k, v, soft, weight, train_idx, score_idx, groups)
                                    for k, v in channels.items())
     return pd.DataFrame(dict(cols))
 
@@ -175,33 +204,62 @@ def hgb_predict(X, soft, weight, train_mask, score_mask, seeds=5):
                     .predict_proba(X[score_mask])[:, 1] for s in range(seeds)], 0)
 
 
-def predict(train, score, endpoint, records, studies, n_jobs=1):
-    """Scores for the trials in score (nct_id, phase) from the top_label and endpoint_label models."""
-    rows = pd.concat([train, score.assign(y=np.nan, weight=1.0, source='score', hint_criteria=np.nan,
+def arm_masks(rows, y_end, arms, train_on='all'):
+    """Training label, weight and row mask of each arm over rows (training rows, then scored rows)."""
+    is_train = rows.source.isin(['top', 'pool']).values
+    first = ~rows.nct_id.duplicated().values
+    with_endpoint = is_train & ~np.isnan(y_end) & first
+    y_top, w_top = rows.y.values, rows.weight.values
+    y_cto = rows.y_cto.values.astype(float) if 'y_cto' in rows else np.full(len(rows), np.nan)
+    ones = np.ones(len(rows))
+    if train_on == 'all':
+        spec = {'top_label': (y_top, w_top, is_train), 'endpoint_label': (y_end, ones, with_endpoint),
+                'cto_label': (y_cto, ones, is_train & ~np.isnan(y_cto))}
+    else:
+        same = with_endpoint & (rows.source.eq('top').values if train_on == 'top_with_endpoint' else True)
+        spec = {'top_label': (y_top, ones, same), 'endpoint_label': (y_end, ones, same),
+                'cto_label': (y_cto, ones, same & ~np.isnan(y_cto))}
+    return {a: spec[a] for a in arms}
+
+
+def predict(train, score, endpoint, records, studies, n_jobs=1, arms=('top_label', 'endpoint_label'), train_on='all',
+            endpoint_column='label', sanitized=RF.SANITIZED, outcomes=True):
+    """Scores for the trials in score (nct_id, phase) from each arm's model, one column per arm."""
+    missing = sorted(set(score.nct_id) - set(records.index))
+    if missing:
+        raise ValueError(f'{len(missing)} scored trials have no registry record (first: {", ".join(missing[:5])}); '
+                         'fetch them with --fetch_records')
+    overlap = sorted(set(score.nct_id) & set(train.nct_id))
+    if overlap:
+        raise ValueError(f'{len(overlap)} scored trials are also training trials (first: {", ".join(overlap[:5])})')
+    no_record = (~train.nct_id.isin(records.index)).sum()
+    if no_record:
+        print(f'{no_record} training rows have no registry record and get empty registry features', flush=True)
+
+    rows = pd.concat([train, score.assign(y=np.nan, y_cto=np.nan, weight=1.0, source='score', hint_criteria=np.nan,
                                           hint_drugdis=np.nan)[train.columns]], ignore_index=True)
-    X = RF.structured(rows, records, studies)
-    channels = RF.text_channels(rows, records)
+    X = RF.structured(rows, records, studies, sanitized, outcomes)
+    channels = RF.text_channels(rows, records, sanitized, outcomes)
     has_hint = rows.source.eq('top').values
-    channels['hint_criteria'] = pd.Series(np.where(has_hint, rows.hint_criteria, channels['criteria'].values),
+    hint_criteria = rows.hint_criteria.fillna('').map(RF.sanitize if 'criteria' in sanitized else str)
+    channels['hint_criteria'] = pd.Series(np.where(has_hint, hint_criteria, channels['criteria'].values),
                                           index=rows.index)
     channels['hint_drugdis'] = pd.Series(np.where(has_hint, rows.hint_drugdis,
                                                   (channels['drug'] + ' || ' + channels['cond']).values),
                                          index=rows.index)
 
-    is_train = rows.source.isin(['top', 'pool']).values
     is_score = rows.source.eq('score').values
-    y_top, w_top = rows.y.values, rows.weight.values
-    y_end = endpoint.drop_duplicates('nct_id').set_index('nct_id').label.reindex(rows.nct_id).values.astype(float)
-    is_train_end = is_train & ~np.isnan(y_end) & ~rows.nct_id.duplicated().values
-    ones = np.ones(len(rows))
-    print(f'{is_train.sum()} training rows for top_label, {is_train_end.sum()} for endpoint_label, '
-          f'{is_score.sum()} to score', flush=True)
+    y_end = pd.to_numeric(endpoint.drop_duplicates('nct_id').set_index('nct_id')[endpoint_column]
+                          .reindex(rows.nct_id), errors='coerce').to_numpy(dtype=float, na_value=np.nan)
+    spec = arm_masks(rows, y_end, arms, train_on)
+    print(', '.join(f'{m.sum()} training rows for {a}' for a, (_, _, m) in spec.items()) + f', {is_score.sum()} to score',
+          flush=True)
 
     out = score[['nct_id', 'phase']].reset_index(drop=True)
-    T = text_scores(channels, y_top, w_top, is_train, is_score, n_jobs).set_index(X.index)
-    out['top_label'] = hgb_predict(pd.concat([X, T], axis=1), y_top, w_top, is_train, is_score)
-    T = text_scores(channels, y_end, ones, is_train_end, is_score, n_jobs).set_index(X.index)
-    out['endpoint_label'] = hgb_predict(pd.concat([X, T], axis=1), y_end, ones, is_train_end, is_score)
+    groups = rows.nct_id.values
+    for arm, (y, w, mask) in spec.items():
+        T = text_scores(channels, y, w, mask, is_score, groups, n_jobs).set_index(X.index)
+        out[arm] = hgb_predict(pd.concat([X, T], axis=1), y, w, mask, is_score)
     return out
 
 
@@ -215,7 +273,15 @@ def main():
     parser.add_argument('--fetch_records', action='store_true', help='fetch missing records into the first file')
     parser.add_argument('--endpoint_labels', required=True, help='CSV with nct_id and label (endpoint_labels.py); '
                                                                  'labels of trials outside the training rows are unused')
+    parser.add_argument('--endpoint_column', default='label', help='label column of --endpoint_labels to train on')
     parser.add_argument('--score', nargs='+', required=True, help='CSVs with nct_id and phase (I, II or III)')
+    parser.add_argument('--arms', nargs='+', default=['top_label', 'endpoint_label'], choices=ARMS)
+    parser.add_argument('--train_on', default='all', choices=TRAIN_ON,
+                        help='all: each arm on its own training rows; the others: every arm on the same trials')
+    parser.add_argument('--sanitize_all_text', action='store_true',
+                        help='also drop post-hoc sentences from the criteria and titles (a sensitivity check)')
+    parser.add_argument('--no_outcome_fields', action='store_true',
+                        help='leave out the outcome text, counts and time frame (a sensitivity check)')
     parser.add_argument('--save_path', required=True)
     parser.add_argument('--n_jobs', type=int, default=1, help='text fields fit in parallel')
     args = parser.parse_args()
@@ -227,12 +293,15 @@ def main():
     score = pd.concat([pd.read_csv(p, usecols=['nct_id', 'phase']) for p in args.score], ignore_index=True)
     if args.fetch_records:
         pool = votes.nct_id[~votes.nct_id.isin(top_ids) & (votes.start_date < POOL_BEFORE)]
-        n = RF.fetch_records(set(top.nct_id) | set(pool) | set(score.nct_id), args.records[0])
-        print(f'requested {n} missing records from ClinicalTrials.gov', flush=True)
+        n, absent = RF.fetch_records(set(top.nct_id) | set(pool) | set(score.nct_id), args.records[0])
+        print(f'requested {n} missing records from ClinicalTrials.gov; {len(absent)} have none'
+              + (f' (first: {", ".join(absent[:5])})' if absent else ''), flush=True)
     records = RF.load_records(args.records)
     train = training_rows(top, votes, set(records.index), top_ids)
     endpoint = pd.read_csv(args.endpoint_labels)
-    predict(train, score, endpoint, records, studies, args.n_jobs).to_csv(args.save_path, index=False)
+    sanitized = RF.TEXT if args.sanitize_all_text else RF.SANITIZED
+    predict(train, score, endpoint, records, studies, args.n_jobs, args.arms, args.train_on, args.endpoint_column,
+            sanitized, not args.no_outcome_fields).to_csv(args.save_path, index=False)
 
 
 if __name__ == '__main__':

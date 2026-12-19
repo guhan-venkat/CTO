@@ -140,7 +140,85 @@ def test_text_scores_in_parallel_match(model_inputs):
     y, w = train.y.values, train.weight.values
     is_train = np.arange(len(train)) < 120
     is_score = ~is_train
-    a = RM.text_scores(channels, y, w, is_train, is_score, n_jobs=1)
-    b = RM.text_scores(channels, y, w, is_train, is_score, n_jobs=2)
+    a = RM.text_scores(channels, y, w, is_train, is_score, train.nct_id.values, n_jobs=1)
+    b = RM.text_scores(channels, y, w, is_train, is_score, train.nct_id.values, n_jobs=2)
     pd.testing.assert_frame_equal(a, b)
     assert a.notna().all().all() and list(a.columns) == [f'txt_{k}' for k in channels]
+
+
+def test_folds_never_split_a_trial():
+    # 30 trials, some with two or three rows (a trial in two TOP phase files, a pool trial in several CTO phases)
+    groups = np.array([f'NCT{i}' for i in range(30)] + ['NCT1', 'NCT2', 'NCT3', 'NCT3', 'NCT7'] * 2)
+    train_idx = np.arange(len(groups))[::-1]
+    folds = RM.oof_folds(train_idx, groups, folds=5, seed=0)
+    assert len(folds) == 5
+    held = np.concatenate([b for _, b in folds])
+    assert sorted(held) == sorted(train_idx)  # every row is held out exactly once
+    for fit_rows, held_rows in folds:
+        assert not set(groups[fit_rows]) & set(groups[held_rows])
+        assert set(fit_rows) | set(held_rows) == set(train_idx)
+
+
+def test_text_scores_of_a_duplicated_trial_are_not_fit_on_itself():
+    # Each trial six times with its own random label, and a text that only identifies the trial. With row folds a
+    # held-out row's copies sit in the fit rows and its score memorizes the label (AUC about 1.0); with trial folds
+    # all copies are held out together and there is nothing to learn.
+    from sklearn.metrics import roc_auc_score
+    ids = pd.Series([f'NCT{i:08d}' for i in range(150)])
+    rows = pd.concat([ids] * 6, ignore_index=True)
+    y = np.tile(np.random.default_rng(0).integers(0, 2, 150).astype(float), 6)
+    T = RM.text_scores({'id': rows}, y, np.ones(len(rows)), np.ones(len(rows), bool), np.zeros(len(rows), bool),
+                       rows.values)
+    assert roc_auc_score(y, T.txt_id) < 0.7
+
+
+def test_predict_refuses_scored_trials_it_cannot_use(model_inputs):
+    train, score, endpoint, records, studies = model_inputs
+    with pytest.raises(ValueError, match='no registry record'):
+        RM.predict(train, pd.concat([score, pd.DataFrame({'nct_id': ['NCT99999999'], 'phase': ['II']})]), endpoint,
+                   records, studies)
+    with pytest.raises(ValueError, match='also training trials'):
+        RM.predict(train, pd.concat([score, train[['nct_id', 'phase']].head(1)]), endpoint, records, studies)
+
+
+def test_cto_label():
+    votes = pd.DataFrame({'nct_id': ['NCT1', 'NCT1', 'NCT2'], 'cto_phase': [1, 2, 2], 'pred_proba': [0.9, 0.2, 0.5]})
+    y = RM.cto_label(votes, ['NCT1', 'NCT1', 'NCT2', 'NCT3'], pd.Series(['I', 'II', 'II', 'II']))
+    assert y[:3].tolist() == [1.0, 0.0, 0.0] and np.isnan(y[3])
+
+
+def test_cto_label_arm(model_inputs):
+    train, score, endpoint, records, studies = model_inputs
+    train = train.assign(y_cto=train.y.values)
+    train.loc[train.index[:20], 'y_cto'] = np.nan
+    out = RM.predict(train, score, endpoint, records, studies, arms=['top_label', 'cto_label'])
+    assert out.columns.tolist() == ['nct_id', 'phase', 'top_label', 'cto_label']
+    assert out.cto_label.between(0, 1).all()
+
+
+def test_same_trial_training_rows():
+    rows = pd.DataFrame({'nct_id': ['A', 'A', 'B', 'C', 'D', 'E', 'S'],
+                         'source': ['top', 'top', 'top', 'pool', 'pool', 'top', 'score'],
+                         'y': [1, 1, 0, 0.7, 0.2, 1, np.nan], 'y_cto': [1, 1, 0, 1, np.nan, 0, np.nan],
+                         'weight': [1, 1, 1, 0.25, 0.25, 1, 1]})
+    y_end = np.array([0, 0, 1, 1, 0, np.nan, np.nan])
+    default = RM.arm_masks(rows, y_end, RM.ARMS)
+    assert default['top_label'][2].tolist() == [True] * 6 + [False]
+    assert default['endpoint_label'][2].tolist() == [True, False, True, True, True, False, False]
+    assert default['cto_label'][2].tolist() == [True, True, True, True, False, True, False]
+    assert default['top_label'][1].tolist() == [1, 1, 1, 0.25, 0.25, 1, 1]
+
+    same = RM.arm_masks(rows, y_end, RM.ARMS, 'endpoint_trials')
+    assert same['top_label'][2].tolist() == same['endpoint_label'][2].tolist() == [True, False, True, True, True,
+                                                                                    False, False]
+    assert (same['top_label'][1] == 1).all()
+    assert same['cto_label'][2].tolist() == [True, False, True, True, False, False, False]
+    top_only = RM.arm_masks(rows, y_end, ['top_label', 'endpoint_label'], 'top_with_endpoint')
+    assert top_only['top_label'][2].tolist() == top_only['endpoint_label'][2].tolist() == [True, False, True, False,
+                                                                                            False, False, False]
+
+
+def test_matched_arms_train_on_the_same_trials(model_inputs):
+    train, score, endpoint, records, studies = model_inputs
+    out = RM.predict(train, score, endpoint, records, studies, train_on='top_with_endpoint')
+    assert out[['top_label', 'endpoint_label']].apply(lambda c: c.between(0, 1).all()).all()
