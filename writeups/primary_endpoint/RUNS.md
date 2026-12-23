@@ -6,6 +6,9 @@ passed in this order (a trial in several files keeps its first record): TOP tria
 trials, extra records for CTO's human-labeled trials, trials still running in October 2024, an earlier fresh set, and
 the fresh set (results removed).
 
+The last seven rows of the `registry.csv.gz` table, the refits and SPOT were run later on a second machine with the same scikit-learn,
+pandas and numpy versions. The main columns were run again there first and came out identical.
+
 Common arguments below are `$IN`:
 
 ```bash
@@ -28,6 +31,13 @@ One row per scored trial and phase; each run's columns get the suffix shown.
 | `endpoint_label_first` | `registry_model.py $IN $EP $SCORE --endpoint_column label_first --arms endpoint_label` |
 | `*_sanitize_all` | `registry_model.py $IN $EP $SCORE --sanitize_all_text` |
 | `*_no_outcomes` | `registry_model.py $IN $EP $SCORE --no_outcome_fields` |
+| `top_label_no_pool` | `registry_model.py $IN $EP $SCORE --no_pool --arms top_label` |
+| `top_label_no_pvotes` | `registry_model.py $IN $EP $SCORE --drop_votes pvalues --arms top_label` |
+| `*_no_pvotes_same5801`, `endpoint_on_*_same5801` | `registry_model.py $IN $EP $SCORE --train_on endpoint_trials --drop_votes pvalues --arms top_label endpoint_on_top endpoint_on_pool endpoint_label` |
+| `*_completed` | the runs of `top_label` and `top_label_no_pvotes` with `--train_ids <the trials whose status is COMPLETED in CTTI's studies.txt>` |
+| `endpoint_label_hint3414` | `registry_model.py $IN $EP $SCORE --train_ids <the hint3414 rows of training_ids.csv> --arms endpoint_label` |
+| `endpoint_label_hint_inputs` | the same with `--hint_inputs_only` |
+| `*_oct2024` (fresh trials only) | the runs of `top_label` and `cto_label`, and of `*_no_pvotes_same5801`, with `snapshot_records.py`'s output first in `--records` and only `endpoint_fresh.csv` in `--score` |
 
 ## predictions/fold_seeds.csv.gz
 
@@ -45,6 +55,17 @@ once with `--train 'data/phase_{phase}_train.csv'` (arm `top`), `--threads 2`.
 ## predictions/biobert.csv.gz
 
 `endpoint_baselines.py embed` on the fresh and dev lists, then `endpoint_baselines.py train` with seeds 0, 1 and 2.
+
+## predictions/refits.csv, predictions/snapshot_dates.csv
+
+`refits.py --refits 40` (the ROC-AUC of each refit; the per-trial predictions are not kept), and `snapshot_records.py` on
+the CTTI snapshot (`CTTI.zip` in CTO's released data) with the current records above.
+
+## predictions/spot.csv.gz
+
+`train_spot.py` with seeds 0, 1 and 2, on the same training files as HINT (arms `top` and `endpoint`), with PyTrial's
+main branch and PyTorch 2.3.1 on a GPU. All trials were embedded with Trial2Vec's released model from their registry
+record, because the released table stops in 2022.
 
 ## predictions/trial_facts.csv.gz
 

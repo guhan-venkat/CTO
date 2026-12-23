@@ -21,6 +21,8 @@ env/
 # Data the scripts download or write into the repository folder
 *.csv
 !primary_endpoint/trials/*.csv
+!writeups/primary_endpoint/label_check/*.csv
+!writeups/primary_endpoint/predictions/*.csv
 *.zip
 CTTI*
 baselines/data/

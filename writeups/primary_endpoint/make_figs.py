@@ -69,12 +69,16 @@ def save(fig, name):
     plt.close(fig)
 
 
-# The gain split into which trials the model learns from and which label they carry, within phases
-steps = [('endpoint_label', 'top_label', 'Whole gain: TOP-style training set\nto the endpoint label'),
-         ('top_label_same5801', 'top_label', 'Step 1: TOP-style label,\nall trials to the 5,801'),
-         ('endpoint_label_same5801', 'top_label_same5801', 'Step 2: on the 5,801,\nTOP-style label to endpoint label'),
-         ('endpoint_label_same5801', 'cto_label_same5801', "For comparison: on the 5,801,\nCTO's label to endpoint label")]
-fig, ax = plt.subplots(figsize=(6.3, 2.9))
+# The gain split into which trials the model learns from and which label they carry, within phases, with TOP-style
+# labels that do not read CTO's p-value vote
+ALL, SAME, END = 'top_label_no_pvotes', 'top_label_no_pvotes_same5801', 'endpoint_label_same5801'
+steps = [('top_label', ALL, 'P-values in the labels,\nall rows'),
+         (SAME, ALL, 'Only the 5,801 trials,\nno p-values'),
+         (END, ALL, 'Both: endpoint label\non the 5,801 trials'),
+         (END, SAME, 'On the 5,801 trials: endpoint\nlabel on all of them'),
+         ('endpoint_on_pool_same5801', SAME, 'only on the 4,043\ntrials outside TOP'),
+         ('endpoint_on_top_same5801', SAME, "only on\nTOP's 1,758 trials")]
+fig, ax = plt.subplots(figsize=(6.3, 3.8))
 for i, (m, b, name) in enumerate(steps):
     for off, k, c, lab in [(0.17, 'fresh_endpoint', BLUE, 'Fresh set (922)'), (-0.17, 'dev_endpoint', NEUTRAL,
                                                                             'Development set (3,271)')]:
@@ -84,9 +88,10 @@ for i, (m, b, name) in enumerate(steps):
         ax.text(r['ci_high'] + 0.003, y, f"{r['delta']:+.3f}  [{r['ci_low']:.3f}, {r['ci_high']:.3f}]", va='center',
                 fontsize=7.5, color=INK2)
 ax.axvline(0, color=AXIS, lw=0.9, zorder=0)
+ax.axhline(2.5, color=AXIS, lw=0.8, ls=(0, (4, 3)), zorder=0)  # the starting point changes here
 ax.set_yticks(range(len(steps)))
 ax.set_yticklabels([s[2] for s in steps][::-1])
-ax.set_xlim(-0.02, 0.15)
+ax.set_xlim(-0.03, 0.125)
 ax.set_ylim(-0.5, len(steps) - 0.5)
 ax.grid(axis='y', visible=False)
 ax.tick_params(axis='y', length=0)
