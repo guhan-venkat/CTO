@@ -8,34 +8,52 @@
 --predictions takes CSVs with nct_id, phase and one column per model (registry_model.py writes top_label and
 endpoint_label). --hint takes name=glob pairs of train_hint.py outputs; the seeds a glob matches are averaged per trial
 and phase. --compare a:b reports AUC(b) - AUC(a) with a 95% interval from 2,000 paired resamples of trials, on the
-trials both models scored, pooled and per phase. Rows are ordered by nct_id and phase before resampling, so the
-intervals do not depend on file order. --label_column scores against another column of --labels than label, such as
-cto_label in the trial lists or a label variant (label_superiority, label_first); trials without that label are
-skipped. A phase row needs at least 30 trials and both classes; the Phase I rows of the fresh set (33 trials, 5 of
-them HINT-readable) are at or under that size, so read them as very wide or missing.
+trials both models scored: over all trials, within phases, and for each phase. Rows are ordered by nct_id and phase
+before resampling, so the intervals do not depend on file order. --label_column scores against another column of
+--labels than label, such as cto_label in the trial lists or a label variant (label_superiority, label_first); trials
+without that label are skipped.
+
+The "within" row counts only (failure, success) pairs from the same phase. The "all" row also counts pairs from
+different phases, so a model gains there by ranking one phase above another, which says nothing about which trial of a
+phase will fail. Read the two together.
+
+A phase row needs at least 30 trials and both classes; the Phase I rows of the fresh set (32 trials, 7 of them
+HINT-readable) are at or under that size, so read them as very wide or missing.
 """
 import argparse
 import glob
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import roc_auc_score
+from scipy.stats import rankdata
 
 MIN_TRIALS = 30
 
 
-def paired_delta(y, a, b, resamples=2000, seed=0):
-    """AUC(b) - AUC(a) and its 95% paired bootstrap interval."""
+def auc(y, p, groups=None):
+    """ROC-AUC of p for the 0/1 labels y; with groups, over the (failure, success) pairs of the same group only."""
+    y, p = np.asarray(y), np.asarray(p)
+    groups = np.zeros(len(y), int) if groups is None else np.asarray(groups)
+    ordered = pairs = 0.0
+    for g in np.unique(groups):
+        yg = y[groups == g]
+        n1 = int(yg.sum())
+        ordered += rankdata(p[groups == g])[yg == 1].sum() - n1 * (n1 + 1) / 2
+        pairs += n1 * (len(yg) - n1)
+    return float(ordered / pairs) if pairs else float('nan')
+
+
+def paired_delta(y, a, b, resamples=2000, seed=0, groups=None):
+    """AUC(b) - AUC(a) and its 95% paired bootstrap interval; with groups, both are within-group AUCs."""
     rng = np.random.default_rng(seed)
     y, a, b = np.asarray(y), np.asarray(a), np.asarray(b)
+    groups = np.zeros(len(y), int) if groups is None else np.unique(np.asarray(groups), return_inverse=True)[1]
     deltas = []
     for _ in range(resamples):
         i = rng.integers(0, len(y), len(y))
-        if y[i].min() == y[i].max():
-            continue
-        deltas.append(roc_auc_score(y[i], b[i]) - roc_auc_score(y[i], a[i]))
-    return (float(roc_auc_score(y, b) - roc_auc_score(y, a)), float(np.percentile(deltas, 2.5)),
-            float(np.percentile(deltas, 97.5)))
+        deltas.append(auc(y[i], b[i], groups[i]) - auc(y[i], a[i], groups[i]))
+    low, high = np.nanpercentile(deltas, [2.5, 97.5])
+    return auc(y, b, groups) - auc(y, a, groups), float(low), float(high)
 
 
 def average_seeds(pattern, name):
@@ -48,15 +66,17 @@ def average_seeds(pattern, name):
 
 
 def compare(df, a, b, resamples=2000):
-    """One row per group (all trials, then each phase with enough trials of both classes)."""
+    """One row per group: all trials, within phases (same-phase pairs only), then each phase with enough trials of both
+    classes."""
     d = df.dropna(subset=[a, b]).sort_values(['nct_id', 'phase'])
     rows = []
-    for group, q in [('all', d)] + [(p, d[d.phase == p]) for p in ['I', 'II', 'III']]:
+    for group, q in [('all', d), ('within', d)] + [(p, d[d.phase == p]) for p in ['I', 'II', 'III']]:
         if len(q) < MIN_TRIALS or q.label.nunique() < 2:
             continue
-        delta, low, high = paired_delta(q.label.values, q[a].values, q[b].values, resamples)
-        rows.append({'model': b, 'baseline': a, 'phase': group, 'n': len(q), 'auc_model': roc_auc_score(q.label, q[b]),
-                     'auc_baseline': roc_auc_score(q.label, q[a]), 'delta': delta, 'ci_low': low, 'ci_high': high})
+        phases = q.phase.values if group == 'within' else None
+        delta, low, high = paired_delta(q.label.values, q[a].values, q[b].values, resamples, groups=phases)
+        rows.append({'model': b, 'baseline': a, 'phase': group, 'n': len(q), 'auc_model': auc(q.label, q[b], phases),
+                     'auc_baseline': auc(q.label, q[a], phases), 'delta': delta, 'ci_low': low, 'ci_high': high})
     return rows
 
 

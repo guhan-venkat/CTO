@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import roc_auc_score
 
 import evaluate_endpoint as EV
 
@@ -30,6 +31,28 @@ def test_average_seeds(tmp_path):
         EV.average_seeds(str(tmp_path / 'none_*.csv'), 'x')
 
 
+def test_auc_matches_scikit_learn_with_ties():
+    rng = np.random.default_rng(4)
+    y, p = rng.integers(0, 2, 300), rng.integers(0, 20, 300) / 20
+    assert EV.auc(y, p) == pytest.approx(roc_auc_score(y, p))
+
+
+def test_within_phase_auc_ignores_ranking_between_phases():
+    # b only shifts each phase by its success rate: better over all pairs, the same within every phase
+    rng = np.random.default_rng(5)
+    phase = np.repeat(['II', 'III'], 300)
+    y = (rng.random(600) < np.where(phase == 'II', 0.3, 0.8)).astype(int)
+    a = rng.normal(size=600) + 0.5 * y
+    df = pd.DataFrame({'nct_id': [f'NCT{i:08d}' for i in range(600)], 'phase': phase, 'label': y, 'a': a,
+                       'b': a + 5 * (phase == 'III')})
+    rows = {r['phase']: r for r in EV.compare(df, 'a', 'b', resamples=100)}
+    assert rows['all']['ci_low'] > 0
+    assert rows['within']['delta'] == rows['within']['ci_low'] == rows['within']['ci_high'] == 0
+    pairs = {p: y[phase == p].sum() * (1 - y[phase == p]).sum() for p in ['II', 'III']}
+    expected = sum(rows[p]['auc_model'] * pairs[p] for p in pairs) / sum(pairs.values())
+    assert rows['within']['auc_model'] == pytest.approx(expected)
+
+
 def frame(n=120, seed=3):
     rng = np.random.default_rng(seed)
     y = rng.integers(0, 2, n)
@@ -41,10 +64,10 @@ def test_compare_skips_small_groups_and_missing_predictions():
     df = frame()
     df.loc[:9, 'b'] = np.nan
     rows = EV.compare(df, 'a', 'b', resamples=100)
-    assert [r['phase'] for r in rows] == ['all', 'I', 'II', 'III']
+    assert [r['phase'] for r in rows] == ['all', 'within', 'I', 'II', 'III']
     assert rows[0]['n'] == 110
     rows = EV.compare(df[df.phase != 'I'].iloc[:50], 'a', 'b', resamples=100)
-    assert [r['phase'] for r in rows] == ['all']
+    assert [r['phase'] for r in rows] == ['all', 'within']
 
 
 def test_compare_does_not_depend_on_row_order():
