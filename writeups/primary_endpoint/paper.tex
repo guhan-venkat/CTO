@@ -1,0 +1,393 @@
+\documentclass[11pt]{article}
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf,margin=0pt}
+\setlist{itemsep=2pt,topsep=3pt}
+
+\title{Predicting whether a clinical trial meets its primary endpoint by training on posted results}
+% Author list and order to be settled with the CTO team.
+\author{Guhan Venkat}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Benchmarks for clinical trial outcome prediction give each trial one label for overall success, so a trial that could not enroll
+patients and a trial that missed its primary endpoint count as the same failure. We ask whether a model predicts primary endpoints better when it is trained on
+them directly. We label 5,801 earlier trials by whether the primary p-value they posted on ClinicalTrials.gov was below 0.05, and test on 922 trials
+whose results were first posted after those of every training trial. A gradient-boosted model of the registration record reaches a ROC-AUC of 0.727 when it is
+trained on the 5,801 trials. Trained on 65,848 rows from the TOP and CTO benchmarks, the same model reaches 0.691 with TOP's label, estimated for the CTO trials (difference 0.036, 95\% CI 0.010 to 0.061), and 0.645
+with CTO's label. The gain repeats on 3,271 development trials and holds under stricter versions of the label. Among trials of the same phase, most of it comes from training only on trials that report a primary
+p-value: TOP-style labels on the same 5,801 trials recover 0.035 of a gain of 0.043, and the endpoint label adds 0.008 ($-$0.010 to 0.027). CTO's label, which follows completion, stays 0.063 behind on those trials. HINT and a BioBERT baseline trained on endpoint labels remain well behind
+the registration model. We release the labels, trial lists, code and predictions.
+\end{abstract}
+
+\section{Introduction}
+
+Most drugs that enter clinical trials are never approved \cite{wong2019success}, and lack of efficacy is the most common reason that late-stage
+programs fail \cite{hwang2016failure}. A model that could tell from a trial's design whether it is likely to miss its endpoint would help sponsors
+choose and design trials. Work on this problem has grown since HINT and its Trial Outcome Prediction (TOP) benchmark
+\cite{fu2022hint}, mostly through new architectures and new inputs \cite{wang2023spot,zheng2024lifted,zhang2025mexa,zhang2025cladmop}. The Clinical Trial
+Outcome (CTO) benchmark \cite{gao2024cto,gao2026cto} extended outcome labels to about 125,000 trials and added a large human-labeled set.
+
+Both benchmarks label overall success. A trial can fail in that sense because it never finished or because it finished and missed its endpoint, and in
+TOP's training data the failures split almost evenly between trials that stopped and trials that completed (47\% and 51\%, with the rest of unknown status). A model can therefore do
+well on the label by recognizing trials that are likely to stop. When we break down the errors of a strong model trained on TOP, trials that
+stopped for slow accrual or were withdrawn are ranked well, and completed trials labeled as failures, 47\% of the failures, account for 60\% of the (failure, success) pairs it still puts in the wrong order (Appendix~\ref{app:top}).
+
+Here we train on the endpoint result itself. ClinicalTrials.gov has collected structured results since 2008, and thousands of trials report a p-value for their primary
+outcome. We turn those into labels, keep the model and its inputs fixed, and change only the training set. We find that:
+\begin{itemize}[leftmargin=14pt]
+\item On 922 trials whose results were first posted after those of every training trial, 5,801 endpoint-labeled trials train a better model than 65,848 rows with
+TOP's label (estimated where TOP has none) or with CTO's label.
+\item Most of the gain among trials of the same phase comes from training only on trials that report a primary p-value. TOP-style labels on those trials come close to the endpoint label, and
+CTO's label does not.
+\item A simple model of the registration record is well ahead of HINT and BioBERT when all three are trained on endpoint labels.
+\end{itemize}
+
+\section{Related work}
+
+\paragraph{Outcome benchmarks and models.} HINT \cite{fu2022hint} encodes drug molecules, disease codes and eligibility
+criteria, and introduced TOP. Later models group similar trials over time \cite{wang2023spot}, rewrite each
+modality as text \cite{zheng2024lifted}, or change how modalities are fused and pretrained
+\cite{zhang2025mexa,zhang2025cladmop}. LINT predicts approval from trial text \cite{gao2024lint}, and
+TrialBench collects several prediction tasks \cite{chen2025trialbench}. CTO extends coverage with weak supervision over trial status, linked later-phase trials, publications, news and reported p-values,
+and adds human labels for recent trials \cite{gao2024cto,gao2026cto}. A recent audit of TOP reports that 5\% to 47\% of its trials, depending on phase, have no primary endpoint that measures efficacy
+\cite{fargaly2026label}. We train only on trials that report an endpoint result.
+
+\paragraph{Labels from reported results.} Labeling a trial by its primary p-value is not new. The first version of TOP
+took trials with a posted statistical analysis of the primary outcome and labeled them successes below 0.05
+\cite{fu2021hint}. The published benchmark replaced those labels with curated ones \cite{fu2022hint}, and CTO uses a
+primary p-value as one of its labeling rules \cite{gao2024cto}. Li \cite{li2025completion} trains separate models
+for completion and for meeting the primary endpoint, with endpoint labels that a language model reads from publication abstracts. Jin et al.\ \cite{jin2020evidence} predict the direction of a
+reported result from a description of the trial and its background. Adda et al.\ \cite{adda2020phacking} study the primary p-values in ClinicalTrials.gov and find more significant results in Phase III than in Phase II, as we do. What we add is
+a controlled comparison of training sets, tested on results posted later.
+
+\paragraph{Other targets.} Termination \cite{elkin2021termination}, the reasons trials stop \cite{razuvayevskaya2024stoppage}, approval \cite{lo2019approval} and phase transition \cite{aliper2023inclinico}
+have been studied as targets of their own. Cho et al.\ \cite{cho2026revision} forecast completion and early stopping from the revision history of registry records. CT Open \cite{wang2026ctopen} asks language models to forecast trial results before
+they are public.
+
+\section{Data}
+
+\subsection{The endpoint label}
+\label{sec:label}
+ClinicalTrials.gov accepts structured results, including statistical analyses \cite{zarin2011results}. For
+each trial with posted results, we take the first primary outcome that reports at least one analysis with a usable
+p-value. The label is 1 if the smallest p-value among that outcome's analyses is below 0.05, and 0 otherwise. Trials without a primary p-value get no label.
+Two variants use superiority analyses only, or the first reported analysis in place of the smallest p-value. Appendix~\ref{app:label} gives the rules for unusual p-values.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+Trials with posted results & Phase I & Phase II & Phase III & All \\
+\midrule
+Training period (21,061) & 10.5\% & 22.0\% & 45.0\% & 27.5\% \\
+Development period (12,859) & 9.4\% & 26.2\% & 41.9\% & 25.4\% \\
+\bottomrule
+\end{tabular}
+\caption{Share of trials with posted results that get an endpoint label.}
+\label{tab:coverage}
+\end{table}
+
+About a quarter of trials with posted results get a label (Table~\ref{tab:coverage}). Most of the others report no test: of 9,588 unlabeled
+trials in the development period, 8,527 report no statistical analysis of any primary outcome. The variants rarely change a label. The superiority-only label covers 89\% of the training trials and agrees with the main label on 99.6\% of
+them, and the first-analysis label agrees on 94.7\%.
+
+\subsection{Training trials}
+We start from TOP's training and validation trials and add the CTO trials outside TOP that started before 2014. In our snapshot of the registry (the AACT database
+\cite{tasneem2012aact}, with results posted up to 2 October 2024), 5,801 of these trials have posted results and a primary p-value, and 60\% of the 5,801 met the endpoint. We read the p-values from ClinicalTrials.gov in October and December 2026. TOP's test trials
+are never used.
+
+\subsection{Test trials}
+\label{sec:test}
+The \emph{fresh set} holds interventional drug and biologic trials in Phase I, II or III whose results were first posted between 3
+October 2024 and 30 October 2026, after the snapshot. We fixed this definition before fetching any record. The query returned
+6,211 trials. We removed trials that are in TOP, in the training trials, in CTO's human-labeled set or among 17,013 trials held out for other experiments (listed in the release), trials that combine phases, and trials that started before 2014. Of
+the remaining trials, 922 report a primary p-value. The endpoint was met by 41\% of the 410 Phase II trials, 69\% of the 480 Phase III trials and 62\% of the 32 Phase I trials. Of the 922, 92\% are
+randomized, three quarters are sponsored by industry, and 99 were terminated early.
+
+The \emph{development set} is 3,271 CTO trials outside TOP that started in 2014 or later, had results in the snapshot, report a primary
+p-value and were not held out for an earlier test. We used it to choose the approach, so it gives a second estimate and not an independent test.
+
+\section{Models and evaluation}
+
+\subsection{Registration model}
+Our model is a set of gradient-boosted trees, averaged over five seeds, on two kinds of input. The first is 78 numeric fields from the registration record: design, masking, arms, intervention types,
+numbers of outcomes and their time frames, eligibility, sponsor class, collaborators and data monitoring. We leave out enrollment, because
+for finished trials the registry holds the actual number and not the planned one. The second is one score for each free-text field (eligibility criteria,
+titles, outcomes, summary, conditions, interventions and arm descriptions), from a logistic
+regression on TF-IDF features fit out of fold, with all rows of a trial in the same fold. In the summary, outcome, arm and intervention text we first remove sentences that describe what
+happened after registration, such as those with the word ``terminated''. Section~\ref{sec:robust} applies the filter to the criteria and titles as well. The results section, status, completion dates and
+locations are never read.
+
+\subsection{Training sets}
+\label{sec:trainsets}
+The features, code and settings are the same throughout. We compare three training sets:
+\begin{itemize}[leftmargin=14pt]
+\item \emph{Endpoint}: the 5,801 trials with their endpoint label.
+\item \emph{TOP-style}: TOP's 9,050 training and validation rows with TOP's label, plus 56,798 rows of CTO trials outside TOP with an estimate of TOP's label. CTO gives each trial several weak labels, called labeling functions, based for example on its status, its
+p-values and its number of sites. We fit a model that predicts TOP's label from these on TOP's own trials, and apply it to the CTO trials. The estimated rows get a weight of 0.25.
+\item \emph{CTO}: the same rows with CTO's released label, leaving out rows that have none, all with equal weight.
+\end{itemize}
+These sets differ in their trials as well as their labels. To pull the two apart, we also train with TOP-style and CTO labels on the 5,801 endpoint trials only, one row per trial and equal weights. TOP's own label is available for 1,758 of the
+5,801, and the other 4,043 have the estimate.
+
+\subsection{Baselines}
+We retrain HINT on TOP's training split and on the endpoint-labeled trials it can read (3,414 of the 5,801), with the
+settings of its public code and three seeds averaged. HINT needs a drug structure and a disease code, which 291 of the 922
+fresh trials have. We also train the BioBERT \cite{lee2020biobert} baseline from the CTO repository, which reads the phase, conditions, disease codes, drugs and eligibility criteria and can score all 922
+trials.
+
+\subsection{Evaluation}
+\label{sec:eval}
+We report ROC-AUC in two forms. \emph{All pairs} is the usual one: the chance that a trial that met its endpoint is scored above one that missed. In the fresh set 57\% of such pairs
+join trials from different phases, and Phase III trials meet their endpoint more often than Phase II trials, so knowing the phase alone gives 0.643. \emph{Within phases} counts only pairs from the same phase, where the phase gives no information. All
+intervals are 95\% intervals from 2,000 paired bootstrap resamples of trials, with the fitted models held fixed.
+
+Four comparisons on the fresh set, each on the all-pairs ROC-AUC, were written down before they were scored. Three held: endpoint over TOP-style training for our model, and our model over HINT trained on either label. The fourth, that HINT itself improves with
+endpoint labels, did not. The fresh set was scored in October and November 2026 and again in December, after a code review fixed errors in the pipeline; the main difference was 0.035 before and 0.036 after. The results by phase were planned as secondary analyses. Two other versions of our model, which combined TOP-style and endpoint training, were also scored in October and gained about as much (+0.033 and +0.031). All other analyses were added later.
+
+\section{Results}
+
+\subsection{The endpoint training set gives the better model}
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lcccc}
+\toprule
+Training set & Phase II (410) & Phase III (480) & Within phases (922) & All pairs (922) \\
+\midrule
+CTO & 0.619 & 0.633 & 0.627 & 0.645 \\
+TOP-style & 0.621 & 0.697 & 0.662 & 0.691 \\
+Endpoint & \textbf{0.692} & \textbf{0.717} & \textbf{0.705} & \textbf{0.727} \\
+\midrule
+Endpoint minus TOP-style & +0.071 & +0.020 & +0.043 & +0.036 \\
+& [0.023, 0.120] & [$-$0.012, 0.053] & [0.013, 0.069] & [0.010, 0.061] \\
+Endpoint minus CTO & +0.073 & +0.083 & +0.078 & +0.082 \\
+& [0.012, 0.134] & [0.032, 0.136] & [0.038, 0.115] & [0.045, 0.116] \\
+\bottomrule
+\end{tabular}
+\caption{ROC-AUC of the registration model on the fresh trials. Only the training set changes between rows. In Phase I (32 trials) no difference can be tested; the values are
+CTO 0.696, TOP-style 0.617 and endpoint 0.554.}
+\label{tab:main}
+\end{table}
+
+Trained on endpoint labels, the registration model reaches 0.727 on the fresh trials, against 0.691 with the TOP-style set and 0.645 with the CTO set
+(Table~\ref{tab:main}), although the endpoint set has less than a tenth as many rows. On the development set the values are 0.724, 0.685 and 0.624, and the gain over the TOP-style set is +0.039 [0.025, 0.053], with similar gains in Phase II (+0.040 [0.017, 0.062]) and Phase III
+(+0.036 [0.015, 0.057]). On the fresh set the Phase III gain is smaller and its interval includes zero.
+
+The models also differ in the trials they rate least likely to succeed. In the lowest-scored tenth of the fresh trials (92 trials for each model), 77\% missed their endpoint for the endpoint-trained model, 62\% for the TOP-style model and 55\% for the CTO model,
+against 43\% of all fresh trials. Part of this comes from placing more Phase II trials at the bottom. When the tenth is taken inside each phase, the shares are 64\%, 59\% and 51\%, and the difference from the TOP-style model is no longer significant (+0.05 [$-$0.02, 0.18]). The development set
+gives 78\%, 71\% and 62\% overall, and 74\%, 71\% and 59\% inside each phase.
+
+\subsection{Where the gain comes from}
+\label{sec:split}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/split.pdf}
+\caption{Steps from the TOP-style training set to the endpoint set, as differences in within-phase ROC-AUC. The first two steps add up to the whole gain.}
+\label{fig:split}
+\end{figure}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{llcccc}
+\toprule
+& & \multicolumn{2}{c}{Fresh (922)} & \multicolumn{2}{c}{Development (3,271)} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Label & Training trials & Within phases & All pairs & Within phases & All pairs \\
+\midrule
+CTO & all rows & 0.627 & 0.645 & 0.616 & 0.624 \\
+CTO & the 5,801 & 0.642 & 0.639 & 0.635 & 0.638 \\
+\addlinespace
+TOP-style & all rows & 0.662 & 0.691 & 0.669 & 0.685 \\
+TOP-style & the 5,801 & 0.697 & 0.702 & 0.700 & 0.712 \\
+TOP's own & the 1,758 in TOP & 0.642 & 0.660 & 0.638 & 0.647 \\
+\addlinespace
+Endpoint & the 1,758 in TOP & 0.630 & 0.678 & 0.647 & 0.664 \\
+Endpoint & the 5,801 & 0.705 & 0.727 & 0.706 & 0.724 \\
+\bottomrule
+\end{tabular}
+\caption{ROC-AUC of the registration model for each label and set of training trials.}
+\label{tab:split}
+\end{table}
+
+The endpoint set differs from the TOP-style set in its trials and in its labels, and Figure~\ref{fig:split} and Table~\ref{tab:split} change them in two steps. The first step keeps TOP-style labels and changes the trials; it also gives every trial one row and equal weight. The second changes only the label. Within phases, training with TOP-style labels on just the 5,801 trials that have an endpoint
+label raises ROC-AUC by 0.035 [0.008, 0.060] on the fresh set, most of the whole gain of 0.043. On the development set it is 0.032 [0.018, 0.046] of 0.038. As a share of the gain this is 81\% on the fresh set and 84\% on the development set, with wide intervals (34\% to 142\% and 59\% to 115\%). Replacing those labels with the endpoint label then adds
+0.008 [$-$0.010, 0.027] and 0.006 [$-$0.004, 0.017]. Over all pairs the second step counts for more, 0.025 [0.006, 0.044] of the 0.036 on the fresh set and 0.012 [0.002, 0.022] of the 0.039 on the development set, because the endpoint label also teaches the
+model how much more often Phase III trials succeed. On the fresh set the first step helps in Phase II (+0.077 [0.031, 0.123]) and not in Phase III ($-$0.001 [$-$0.029, 0.030]), while on the development set it helps in both.
+
+The second step is small partly because the TOP-style labels on these trials already carry much of the endpoint result. TOP's own label matches the endpoint label on 85\% of the 1,758 trials that have both. The estimate matches it on 87\% of the other
+4,043, and CTO's p-value labeling function is one of its inputs. The step may therefore understate what the endpoint label contributes. TOP's own labels on its 1,758 trials are too few to help: the model falls to 0.642 within phases, and the endpoint label on those
+trials does no better there (difference $-$0.012 [$-$0.046, 0.023]).
+
+Restricting the trials is not enough if the label does not follow their result. CTO's label is built for overall outcome and follows completion status closely, and it matches the endpoint label on 68\% of the trials in TOP and 62\% of the 4,043 outside it. Trained on the same
+5,801 trials, it stays behind the endpoint label by 0.063 [0.030, 0.096] within phases on the fresh set and by 0.071 [0.052, 0.092] on the development set.
+
+\subsection{Human-labeled failures among completed trials}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lccccc}
+\toprule
+& Endpoint, & Endpoint, & CTO label, & Human label, & Human label, completed, \\
+Training set & fresh (922) & dev.\ (3,271) & dev.\ (3,271) & all (7,445) & no endpoint label (1,197) \\
+\midrule
+CTO & 0.645 & 0.624 & \textbf{0.677} & \textbf{0.688} & 0.591 \\
+TOP-style & 0.691 & 0.685 & 0.630 & 0.662 & 0.637 \\
+Endpoint & \textbf{0.727} & \textbf{0.724} & 0.616 & 0.625 & \textbf{0.683} \\
+\bottomrule
+\end{tabular}
+\caption{The registration model scored against five sets of labels (ROC-AUC, all pairs). The human labels are CTO's, for single-phase trials outside TOP that started in 2014 or later. In the last
+column 229 of the 1,197 trials are failures.}
+\label{tab:cross}
+\end{table}
+
+A model has an advantage on the kind of label it was trained on, and in Table~\ref{tab:cross} the endpoint and CTO models each do best on theirs. CTO's human labels give a check that no model here was trained on. CTO's team
+labeled stopped trials as failures and completed trials with a significant primary p-value as successes by rule, and three clinical trial experts read publications, news and other reports for the rest \cite{gao2024cto}. Over all 7,445 trials
+the label mostly separates stopped from completed trials. There the endpoint-trained model does worst.
+
+The 1,197 completed trials without an endpoint label are the closest we can get to an outside judgment of efficacy. They took no part in training, and status cannot separate them, since all of them completed. The endpoint-trained model ranks the 229 failures
+among them best, at 0.683 against 0.637 for the TOP-style model (+0.046 [0.015, 0.076]) and 0.591 for the CTO model (+0.092 [0.052, 0.131]). The differences within phases are similar (+0.052 [0.016, 0.086] and +0.084 [0.038, 0.127]). The gain is again in the trials: TOP-style labels on the same 5,801 trials do about as well (0.679, difference +0.004 [$-$0.017, 0.027]). We chose this group of trials after seeing how the human labels behave on
+the others, described next.
+
+We cannot use the human labels to check the endpoint label directly. All 1,475 completed trials that have both carry a human label of success, including the 631 whose endpoint label is 0, so the two labels measure different things there. When we
+add these trials, giving all 2,672 completed trials, the order of the three models stays the same (0.666, 0.618 and 0.574), but the within-phase gain over the TOP-style model is smaller and not significant (+0.021 [$-$0.007, 0.050]).
+
+\subsection{HINT and BioBERT trained on endpoint labels}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lcccc}
+\toprule
+& \multicolumn{2}{c}{All pairs} & \multicolumn{2}{c}{Within phases} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Trained on & TOP & Endpoint & TOP & Endpoint \\
+\midrule
+\multicolumn{5}{l}{\emph{291 fresh trials that HINT can read}} \\
+HINT & 0.548 & 0.572 & 0.554 & 0.547 \\
+BioBERT & 0.565 & 0.553 & 0.559 & 0.555 \\
+Registration model & 0.648 & \textbf{0.712} & 0.611 & \textbf{0.674} \\
+\addlinespace
+\multicolumn{5}{l}{\emph{All 922 fresh trials}} \\
+BioBERT & 0.588 & 0.580 & 0.585 & 0.588 \\
+Registration model & 0.691 & \textbf{0.727} & 0.662 & \textbf{0.705} \\
+\bottomrule
+\end{tabular}
+\caption{Three models trained on TOP labels and on endpoint labels (ROC-AUC). For the registration model, TOP means the TOP-style set. Ranking trials by phase alone gives 0.638 on the 291 trials and 0.643 on the 922 over all pairs, and 0.5 within phases.}
+\label{tab:models}
+\end{table}
+
+With endpoint labels, the registration model is ahead of HINT by 0.140 [0.084, 0.197] on the 291 trials HINT can read, and ahead of BioBERT by 0.147 [0.111, 0.181] on all 922 (Table~\ref{tab:models}). HINT trains one model per phase, so its scores are not made to be compared across phases, but its gap within
+phases is nearly as large (0.127 [0.067, 0.186]). On the development set the registration model is ahead of HINT by 0.084 [0.051, 0.115] (939 trials) and of BioBERT by 0.094 [0.075, 0.113] (3,271 trials). Over all pairs of fresh trials, both baselines score below a ranking by phase alone.
+
+HINT has fewer trials to learn from, since it can read only 3,414 of the 5,801. Trained on only the 1,758 endpoint-labeled trials in TOP, about half of HINT's number, the registration model stays ahead of HINT within phases on the fresh set (+0.091 [0.021, 0.164]). On the development set that lead is not significant (+0.020 [$-$0.020, 0.062]), so
+some of the gap there may come from the number of trials. The two models see different things. Both read the eligibility criteria. HINT adds molecules and disease codes, and the registration model adds the design, outcomes and sponsor. Without any outcome field it still scores
+0.711 on the 291 trials.
+
+We detected no improvement in either baseline on the fresh set when we trained it on endpoint labels. The change for HINT was +0.024 [$-$0.034, 0.084] over all pairs, and for BioBERT $-$0.008 [$-$0.035, 0.019]. On the development set the changes were +0.030 [$-$0.003, 0.063] and +0.015 [$-$0.001, 0.031], and BioBERT's gain within phases was +0.018 [0.001, 0.034].
+
+\subsection{Robustness}
+\label{sec:robust}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{figs/checks.pdf}
+\caption{Endpoint minus TOP-style training on the fresh trials under each check, with the number of trials. In rows 2 and 3 the endpoint model is trained and both models are scored on the variant label. In rows 4 to 8 the models are those of the main result, and only the label they are
+scored on or the set of trials changes. In rows 9 and 10 both models are retrained on the changed inputs.}
+\label{fig:checks}
+\end{figure}
+
+The gain does not depend on how strictly the label is defined (Figure~\ref{fig:checks}). It keeps its size when the threshold is halved, when it is divided by the number of analyses, and when every primary outcome with a p-value has to pass, which changes 4\% of the labels. It is also there in trials with a
+single analysis, where there is no smallest p-value to choose. Among trials that completed, the gain is +0.029 [$-$0.001, 0.058] over all pairs and +0.038 [0.004, 0.073] within phases on the fresh set, and +0.043 [0.028, 0.058] over all pairs on the development set. Trials from one sponsor are not independent, and resampling whole
+sponsors widens the main interval only slightly, to [0.008, 0.062].
+
+It also holds when post-registration sentences are removed from the criteria and titles, and when every outcome field is dropped. Outcome fields are the ones sponsors are most likely to
+edit when they post results, and without them the endpoint-trained model still scores 0.723.
+
+Whether the smallest p-value or the first one makes the better training label is not settled. For predicting the main label, training on the first p-value does better on the fresh set (0.747 against 0.727, +0.020 [0.002, 0.037]) and worse on the development set (0.717 against 0.724). We keep the rule we fixed in advance.
+
+\section{Discussion}
+
+For predicting whether a trial that reports a primary comparison met its endpoint, 5,801 trials that tested one were worth more than 65,848 rows labeled for overall success. The advantage held on trials whose results came later, on a second set, and on completed trials that people had labeled as failures. Most of it is in the choice of trials, provided the label follows their result.
+CTO was built to measure overall success, and for predicting its own label the CTO-trained model remains the better choice (Table~\ref{tab:cross}).
+
+An outcome benchmark could serve both questions by recording two more fields next to its overall label: whether the trial reported a primary comparison, and whether it was significant. CTO already computes most of this for its p-value labeling function. Models of operational risk could then be trained on status and models of
+efficacy on tested endpoints.
+
+\paragraph{Limitations.}
+\begin{itemize}[leftmargin=14pt]
+\item The label means that a primary p-value was below 0.05. We apply 0.05 whatever threshold the trial planned, and we do not check the direction of the effect. The analysis that decides the label is a non-inferiority or equivalence test in 5\% of fresh trials and 7\% of development trials, and
+involves a single group in 7\% and 9\%. The label has not yet been checked against people reading the posted results.
+\item The label covers trials that post results and report a primary comparison. Many trials do not post on time \cite{devito2020compliance}, and our results may not carry over to those that never post.
+\item Some operational failures remain in the test set. Of the 922 fresh trials, 99 were terminated, and they supply 75 of the 401 missed endpoints.
+\item The forecasts are not made as of each trial's start. About 60\% of the fresh trials had reached primary completion before the snapshot, though their results were not yet posted, and 60\% of the training results were submitted in 2014 or later.
+\item Features come from registry records as they stood after results were posted. We never read the results section, and the gain holds without any outcome field, but a field edited during a trial could still carry a trace of
+its outcome. Leakage of this kind is common in applied machine learning \cite{kapoor2023leakage}, and versioned records would settle it.
+\item The TOP-style label is ours for the CTO trials outside TOP. We have not separated the effect of adding those trials from that of TOP's own rows, or refit the estimate without CTO's p-value labeling function.
+\item The intervals reflect the choice of test trials and not the variation from retraining. The first-analysis label trained a better model on the fresh set, so the main label may not be the best one for training.
+\item The fresh set has too few Phase I trials to test, and the comparison with HINT covers the 291 fresh trials it can read. HINT was designed for TOP's label, and these numbers are not TOP benchmark scores.
+\end{itemize}
+
+\section*{Data and code availability}
+The labels, trial lists, code, tests, predictions, and the scripts that reproduce the tables and figures are in the \texttt{primary\_endpoint} and \texttt{writeups/primary\_endpoint} folders of
+\url{https://github.com/sunlabuiuc/CTO}. TOP's data are available from its authors' repository, and registry records from ClinicalTrials.gov.
+
+\bibliographystyle{unsrtnat}
+\bibliography{refs}
+
+\appendix
+\section{Reading p-values}
+\label{app:label}
+Sponsors enter p-values as free text. We read a value written ``$<$0.001'' as just under 0.001. A lower bound at or above 0.05, such as ``$>$0.05'', says that the test was not significant and is read as
+that bound. A lower bound below 0.05, such as ``$>$0.01'', cannot decide the label and is skipped. Decimal commas are read as decimal points, and values outside [0, 1] are skipped. If the first primary outcome has no usable p-value we move to the
+next one. Requests to ClinicalTrials.gov that fail are retried and never counted as trials without a p-value. Taking the smallest p-value favors trials with many analyses: the share of training trials labeled 1 rises from 0.53 with one analysis to 0.80 with four or more.
+
+\section{Model settings}
+\label{app:settings}
+\begin{itemize}[leftmargin=14pt]
+\item \emph{Registration model.} Trees: scikit-learn's \texttt{HistGradientBoostingClassifier}, 400 iterations, learning rate 0.04, 15 leaves, at least 40 samples per leaf, L2 penalty 1.0, five seeds averaged. Text scores: TF-IDF on one- and two-word terms (at most 80,000, in at least three
+trials), logistic regression with $C=1$, five folds grouped by trial. Two of the text scores, for the criteria and for the drugs and diseases, use TOP's own strings for TOP's trials and the registry's text for all others. The CTO training set gives every row a weight of 1 and leaves out rows without a CTO label.
+\item \emph{HINT.} The settings of its public scripts at commit 8dc0497: 5 epochs, batch size 32, learning rates $10^{-3}$, $3\times10^{-4}$ and $10^{-3}$ for Phases I, II and III, the molecule encoder pretrained on ADMET data, and the model after the
+last epoch. The embedding file for the criteria was empty at that commit, so we regenerated it with HINT's recipe (BioBERT v1.1, averaged over the tokens of each sentence) for both training sets.
+\item \emph{BioBERT baseline.} The text, embedding, classifier and training loop of the CTO repository, with the epoch chosen on a held-out tenth of the training trials, three seeds averaged.
+\end{itemize}
+
+\section{What TOP's label follows}
+\label{app:top}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{figs/label_agreement.pdf}
+\caption{ROC-AUC of three of CTO's labeling functions against TOP's label, among completed TOP training and validation trials where each one gives an answer. The p-value function covers 4\%, 17\% and 38\% of completed trials by phase (32 trials in Phase I).}
+\label{fig:agree}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=\linewidth]{figs/error_anatomy.pdf}
+\caption{Where a registration model trained on TOP still makes errors: the share of misordered (failure, success) pairs by type of failure. The model is trained on TOP trials completed before 2010
+and scored on TOP training and validation trials started in 2010 or later. AUC is each type of failure against all successes.}
+\label{fig:anatomy}
+\end{figure}
+
+Of the TOP training and validation trials that were terminated, withdrawn or suspended, 96\% are labeled failures. Among completed trials for which CTO's p-value function gives an answer, TOP's label follows it closely, with a ROC-AUC of
+0.81 to 0.85, while a link to a later-phase trial or the presence of posted results says little about it (Figure~\ref{fig:agree}).
+
+Figure~\ref{fig:anatomy} breaks down the errors of a registration model trained only on TOP, on an earlier split that applies TOP's time rule at 2010.
+Trials that stopped for slow accrual or were withdrawn are ranked well (0.87 and 0.89). Completed trials labeled as failures are ranked worst (0.71). They are 47\% of the failures and account
+for 60\% of the errors, and stops for efficacy or safety add another 13\%.
+
+\end{document}

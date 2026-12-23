@@ -1,7 +1,7 @@
-"""Figures for the endpoint-label note. Every number is read from a file in figdata/:
+"""Figures for the paper. Every number is read from a file in figdata/:
   label_agreement.json  CTO labeling functions against TOP's label on completed TOP training and validation trials
   anatomy.json          the registry model's ranking errors by failure type on a TOP-like held-out split
-  results.json          every comparison in the note (evaluate_endpoint.compare rows: ROC-AUC of both models, the
+  results.json          every comparison in the paper (evaluate_endpoint.compare rows: ROC-AUC of both models, the
                         difference and its 95% paired bootstrap interval), and the fold-seed runs
 
     python writeups/primary_endpoint/make_figs.py    # needs matplotlib and numpy
@@ -69,10 +69,35 @@ def save(fig, name):
     plt.close(fig)
 
 
-# Fig 1: what TOP's label follows among completed trials
+# The gain split into which trials the model learns from and which label they carry, within phases
+steps = [('endpoint_label', 'top_label', 'Whole gain: TOP-style training set\nto the endpoint label'),
+         ('top_label_same5801', 'top_label', 'Step 1: TOP-style label,\nall trials to the 5,801'),
+         ('endpoint_label_same5801', 'top_label_same5801', 'Step 2: on the 5,801,\nTOP-style label to endpoint label'),
+         ('endpoint_label_same5801', 'cto_label_same5801', "For comparison: on the 5,801,\nCTO's label to endpoint label")]
+fig, ax = plt.subplots(figsize=(6.3, 2.9))
+for i, (m, b, name) in enumerate(steps):
+    for off, k, c, lab in [(0.17, 'fresh_endpoint', BLUE, 'Fresh set (922)'), (-0.17, 'dev_endpoint', NEUTRAL,
+                                                                            'Development set (3,271)')]:
+        r, y = row(k, m, b, 'within'), len(steps) - 1 - i + off
+        ax.plot([r['ci_low'], r['ci_high']], [y, y], color=c, lw=2, solid_capstyle='round')
+        ax.plot([r['delta']], [y], 'o', ms=6, color=c, mec='white', mew=1.5, zorder=3, label=lab if i == 0 else None)
+        ax.text(r['ci_high'] + 0.003, y, f"{r['delta']:+.3f}  [{r['ci_low']:.3f}, {r['ci_high']:.3f}]", va='center',
+                fontsize=7.5, color=INK2)
+ax.axvline(0, color=AXIS, lw=0.9, zorder=0)
+ax.set_yticks(range(len(steps)))
+ax.set_yticklabels([s[2] for s in steps][::-1])
+ax.set_xlim(-0.02, 0.15)
+ax.set_ylim(-0.5, len(steps) - 0.5)
+ax.grid(axis='y', visible=False)
+ax.tick_params(axis='y', length=0)
+ax.set_xlabel('Difference in within-phase ROC-AUC [95% CI]')
+ax.legend(loc='lower left', fontsize=7.5, bbox_to_anchor=(0, 1.0), ncol=2, handlelength=1.0)
+save(fig, 'split.pdf')
+
+# What TOP's label follows among completed trials
 la = json.load(open(DATA / 'label_agreement.json'))
 fig, ax = plt.subplots(figsize=(6.3, 2.5))
-chans = [('pvalues', 'Primary-endpoint p-value vote', BLUE), ('linkage', 'Linked to a next-phase trial', ORANGE),
+chans = [('pvalues', 'Primary p-value', BLUE), ('linkage', 'Linked to a next-phase trial', ORANGE),
          ('results_reported', 'Results posted', AQUA)]
 w = 0.24
 for j, (k, name, c) in enumerate(chans):
@@ -90,11 +115,11 @@ ax.axhline(0.5, color=AXIS, lw=0.9)
 ax.text(-0.47, 0.496, 'chance', ha='left', va='top', fontsize=7, color=MUTED)
 ax.legend(loc='upper left', ncol=3, fontsize=7.5, bbox_to_anchor=(0, 1.12), handlelength=1.2, columnspacing=1.2)
 ax.grid(axis='x', visible=False)
-save(fig, 'fig1_label_agreement.pdf')
+save(fig, 'label_agreement.pdf')
 
-# Fig 2: where the remaining ranking errors are
+# Where the remaining ranking errors are
 an = json.load(open(DATA / 'anatomy.json'))['2010']
-names = {'completed_fail': 'Completed, missed the endpoint', 'term_eff_safety': 'Stopped for efficacy or safety',
+names = {'completed_fail': 'Completed, labeled a failure', 'term_eff_safety': 'Stopped for efficacy or safety',
          'term_accrual': 'Stopped for slow accrual', 'term_other': 'Stopped, other or no reason',
          'withdrawn': 'Withdrawn before enrolling', 'term_business': 'Stopped for business reasons',
          'other_status': 'Other status'}
@@ -111,77 +136,26 @@ ax.tick_params(axis='y', length=0)
 ax.set_xlim(0, 85)
 ax.set_xlabel('Share of misordered (failure, success) pairs, %')
 ax.grid(axis='y', visible=False)
-save(fig, 'fig2_error_anatomy.pdf')
+save(fig, 'error_anatomy.pdf')
 
-# Fig 3: the registry model trained on each label, fresh set
-key, top, end = 'fresh_endpoint', 'top_label', 'endpoint_label'
-groups = [('II', 'Phase II'), ('III', 'Phase III'), ('all', 'All')]
-fig, (a1, a2) = plt.subplots(1, 2, figsize=(6.8, 2.7), gridspec_kw={'width_ratios': [1.3, 1.2]})
-w = 0.36
-for j, (attr, name, c) in enumerate([('auc_baseline', "Trained on TOP's label", NEUTRAL),
-                                     ('auc_model', 'Trained on the endpoint label', BLUE)]):
-    xs = np.arange(3) + (j - 0.5) * (w + 0.03)
-    hs = [row(key, end, top, g)[attr] for g, _ in groups]
-    bars(a1, xs, hs, w, c, label=name)
-    for xi, hi in zip(xs, hs):
-        a1.text(xi, hi + 0.005, f'{hi:.3f}', ha='center', va='bottom', fontsize=6.2, color=INK2)
-a1.set_xticks(range(3))
-a1.set_xticklabels([f"{n}\n(n = {row(key, end, top, g)['n']})" for g, n in groups])
-a1.set_xlim(-0.6, 2.6)
-a1.set_ylim(0.5, 0.78)
-a1.set_ylabel(f"ROC-AUC, {row(key, end, top)['n']} fresh trials")
-a1.grid(axis='x', visible=False)
-a1.legend(loc='lower left', fontsize=7, bbox_to_anchor=(0, 1.0), ncol=2, handlelength=1.0, columnspacing=0.8)
-rows = [(f"Fresh set, {n if g != 'all' else 'all'} ({row(key, end, top, g)['n']})", row(key, end, top, g)['delta'],
-         row(key, end, top, g)['ci_low'], row(key, end, top, g)['ci_high'], True)
-        for g, n in [('all', 'All'), ('II', 'Phase II'), ('III', 'Phase III')]]
-d = row('dev_endpoint', end, top)
-rows.append((f"Dev set, all ({d['n']:,})", d['delta'], d['ci_low'], d['ci_high'], False))
-interval_rows(a2, rows, (-0.03, 0.21))
-a2.set_xlabel('Endpoint label minus TOP label, ROC-AUC [95% CI]')
-save(fig, 'fig3_registry_label.pdf')
-
-# Fig 5: the same comparison under every check
-checks = [('fresh_endpoint', 'endpoint_label', 'top_label', 'Main run'),
-          ('fresh_endpoint', 'endpoint_label_same5801', 'top_label_same5801', 'Same 5,801 trials'),
-          ('fresh_endpoint', 'endpoint_label_same1758', 'top_label_same1758', 'Same 1,758 TOP trials'),
+# The main comparison under every check
+checks = [('fresh_endpoint', 'endpoint_label', 'top_label', 'Main result'),
           ('fresh_label_superiority', 'endpoint_label_superiority', 'top_label', 'Superiority analyses only'),
-          ('fresh_label_first', 'endpoint_label_first', 'top_label', 'First analysis, not smallest p'),
-          ('fresh_endpoint', 'endpoint_label_sanitize_all', 'top_label_sanitize_all', 'Criteria and titles filtered'),
+          ('fresh_label_first', 'endpoint_label_first', 'top_label', 'First analysis, not smallest p-value'),
+          ('fresh_below_025', 'endpoint_label', 'top_label', 'p-value below 0.025'),
+          ('fresh_divided_alpha', 'endpoint_label', 'top_label', '0.05 divided by the number of analyses'),
+          ('fresh_label_all_primary', 'endpoint_label', 'top_label', 'Every tested primary outcome must pass'),
+          ('fresh_one_analysis', 'endpoint_label', 'top_label', 'Trials with a single analysis'),
+          ('fresh_completed_only', 'endpoint_label', 'top_label', 'Completed trials'),
+          ('fresh_endpoint', 'endpoint_label_sanitize_all', 'top_label_sanitize_all', 'Criteria and titles filtered too'),
           ('fresh_endpoint', 'endpoint_label_no_outcomes', 'top_label_no_outcomes', 'No outcome fields')]
-rows = []
-for k, m, b, name in checks:
-    try:
-        r = row(k, m, b)
-    except KeyError:
-        continue
-    rows.append((f"{name} ({r['n']})", r['delta'], r['ci_low'], r['ci_high'], name == 'Main run'))
-fig, ax = plt.subplots(figsize=(6.3, 0.42 * len(rows) + 0.7))
-interval_rows(ax, rows, (-0.06, 0.16))
-ax.set_xlabel('Endpoint label minus TOP label, ROC-AUC on fresh trials [95% CI]')
-save(fig, 'fig5_checks.pdf')
-
-# Fig 4: registry model, HINT and CTO's BioBERT baseline, each trained on each label, HINT-readable fresh trials
-key = 'fresh_hint_subset'
-arms = [('hint', 'HINT'), ('biobert', 'BioBERT + MLP'), ('registry', 'Registry model')]
-fig, ax = plt.subplots(figsize=(5.6, 2.6))
-w = 0.36
-auc = R[key + '_auc']
-arms = [(a, n) for a, n in arms if f'{a}_top' in auc and f'{a}_endpoint' in auc]
-for j, (lab, name, c) in enumerate([('top', "Trained on TOP's label", NEUTRAL), ('endpoint', 'Trained on the endpoint label',
-                                                                               BLUE)]):
-    xs = np.arange(len(arms)) + (j - 0.5) * (w + 0.03)
-    hs = [auc[f'{a}_{lab}'] for a, _ in arms]
-    bars(ax, xs, hs, w, c, label=name)
-    for xi, hi in zip(xs, hs):
-        ax.text(xi, max(hi, 0.5) + 0.006, f'{hi:.3f}', ha='center', va='bottom', fontsize=7, color=INK2)
-ax.set_xticks(range(len(arms)))
-ax.set_xticklabels([n for _, n in arms])
-ax.grid(axis='x', visible=False)
-ax.set_xlim(-0.6, len(arms) - 0.4)
-ax.set_ylim(0.45, 0.8)
-ax.axhline(0.5, color=AXIS, lw=0.9, zorder=0)
-ax.set_ylabel(f"ROC-AUC, {auc['n']} HINT-readable fresh trials")
-ax.legend(loc='upper left', fontsize=7, handlelength=1.2)
-save(fig, 'fig4_models.pdf')
+fig, axes = plt.subplots(1, 2, figsize=(6.9, 3.6), sharey=True)
+for ax, group, title in zip(axes, ['all', 'within'], ['All pairs', 'Within phases']):
+    rows = [(f"{name} ({r['n']})", r['delta'], r['ci_low'], r['ci_high'], name == 'Main result')
+            for name, r in [(name, row(k, m, b, group)) for k, m, b, name in checks]]
+    interval_rows(ax, rows, (-0.012, 0.2))
+    ax.set_title(title, fontsize=8.5, color=INK2, loc='left')
+    ax.set_xticks([0, 0.05, 0.1])
+    ax.set_xlabel('Difference in ROC-AUC [95% CI]')
+save(fig, 'checks.pdf')
 print('figures ->', sorted(p.name for p in OUT.glob('*.pdf')))

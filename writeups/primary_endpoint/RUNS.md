@@ -46,6 +46,10 @@ once with `--train 'data/phase_{phase}_train.csv'` (arm `top`), `--threads 2`.
 
 `endpoint_baselines.py embed` on the fresh and dev lists, then `endpoint_baselines.py train` with seeds 0, 1 and 2.
 
+## predictions/trial_facts.csv.gz
+
+`trial_facts.py`, run on 2026-12-22. Every label in the fresh and development lists was the same that day.
+
 ## Tables
 
 `make_results.py` recomputes every table from these files and the trial lists, and writes `figdata/results.json`;
