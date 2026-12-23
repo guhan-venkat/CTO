@@ -138,11 +138,14 @@ def pool_votes(votes, record_ids, top_ids):
                  & votes.nct_id.isin(record_ids)].reset_index(drop=True)
 
 
-def cto_label(votes, nct_ids, phases):
-    """CTO's released label (1 if pred_proba > 0.5) for each (trial, phase I/II/III), NaN where CTO has none."""
+def cto_label(votes, nct_ids, phases, cut=0.5):
+    """CTO's released label (1 if pred_proba > cut) for each (trial, phase I/II/III), NaN where CTO has none. With cut=None,
+    the probability itself."""
     key = votes.drop_duplicates(['nct_id', 'cto_phase']).set_index(['nct_id', 'cto_phase']).pred_proba
     p = key.reindex(pd.MultiIndex.from_arrays([np.asarray(nct_ids), np.asarray(phases.map({'I': 1, 'II': 2, 'III': 3}))]))
-    return np.where(p.isna(), np.nan, (p > 0.5).astype(float)).astype(float)
+    if cut is None:
+        return p.to_numpy(float)
+    return np.where(p.isna(), np.nan, (p > cut).astype(float)).astype(float)
 
 
 def training_rows(top, votes, record_ids, top_ids, drop_votes=(), with_pool=True, only=None):

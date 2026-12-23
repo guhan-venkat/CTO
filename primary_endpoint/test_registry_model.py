@@ -205,6 +205,8 @@ def test_cto_label():
     votes = pd.DataFrame({'nct_id': ['NCT1', 'NCT1', 'NCT2'], 'cto_phase': [1, 2, 2], 'pred_proba': [0.9, 0.2, 0.5]})
     y = RM.cto_label(votes, ['NCT1', 'NCT1', 'NCT2', 'NCT3'], pd.Series(['I', 'II', 'II', 'II']))
     assert y[:3].tolist() == [1.0, 0.0, 0.0] and np.isnan(y[3])
+    strict, p = (RM.cto_label(votes, ['NCT1', 'NCT2'], pd.Series(['I', 'II']), cut) for cut in (0.95, None))
+    assert strict.tolist() == [0.0, 0.0] and p.tolist() == [0.9, 0.5]
 
 
 def test_cto_label_arm(model_inputs):

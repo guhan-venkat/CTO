@@ -16,6 +16,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from scipy.stats import binomtest
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import average_precision_score
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -23,6 +25,16 @@ sys.path.insert(0, str(ROOT / 'primary_endpoint'))
 import evaluate_endpoint as EV  # noqa: E402
 
 PRED, TRIALS = HERE / 'predictions', ROOT / 'primary_endpoint' / 'trials'
+ARMS = ['endpoint', 'top', 'extended_top', 'cto', 'pooled', 'pooled_x5', 'endpoint_later', 'extended_top_later_same',
+        'cto_later_same', 'extended_top_later', 'pooled_same_weight', 'extended_top_w1', 'extended_top_w5',
+        'extended_top_no_p_w1', 'cto_prob', 'cto_075', 'cto_prob_same5801', 'cto_075_same5801', 'cto_posted',
+        'cto_prob_posted', 'cto_prob_later_same', 'cto_prob_light', 'cto_prob_posted_light',
+        'cto_prob_later', 'extended_top_flat', 'cto_prob_completed', 'cto_075_completed', 'cto_notebook',
+        'pooled_outside']  # the training sets in learners.csv.gz
+CROSS = ['top_label', 'cto_label', 'endpoint_label', 'trees_top', 'trees_cto_prob', 'trees_cto_075', 'trees_pooled',
+         'trees_cto_prob_posted']  # the registry models scored on every kind of label
+PROBS = ['top_label', 'cto_label', 'trees_cto_prob', 'endpoint_label', 'top_label_no_pool', 'trees_pooled']  # calibration
+LEARNERS = ['trees', 'logistic', 'forest', 'text']
 COLS = ['model', 'baseline', 'phase', 'n', 'auc_model', 'auc_baseline', 'delta', 'ci_low', 'ci_high']
 
 
@@ -31,6 +43,17 @@ def seed_mean(path, prefix):
     d = pd.read_csv(path)
     m = d.groupby(['arm', 'nct_id', 'phase']).prob.mean().unstack('arm')
     return m.rename(columns=lambda a: f'{prefix}_{a}').reset_index()
+
+
+def learner_columns(path):
+    """learners.csv.gz with one column per model, training set and records: trees_top, trees_top_oct2024, ..."""
+    d = pd.read_csv(path)
+    d['suffix'] = d.records.map({'current': '', 'october2024': '_oct2024'})
+    parts = []
+    for (model, suffix), g in d.groupby(['model', 'suffix']):
+        g = g.drop_duplicates(['nct_id', 'phase']).set_index(['nct_id', 'phase'])[[a for a in ARMS if a in g]]
+        parts.append(g.dropna(axis=1, how='all').rename(columns=lambda a: f'{model}_{a}{suffix}'))
+    return pd.concat(parts, axis=1).reset_index()
 
 
 def labeled(P, lst, label, trials=None):
@@ -91,9 +114,31 @@ def label_check(lists, human, P):
         e = e[e.label.eq(0) & e.nct_id.isin(human.nct_id[human.human_label.eq(1) & human.completed.eq(1)])]
         out[name]['human_success_label_0'] = {'n': len(e), 'missed': int((e.read == 0).sum())}
     d = d[d.read.notna()].merge(P, on=['nct_id', 'phase'])
-    out['models'] = [EV.compare(d.assign(label=d.read.astype(int))[['nct_id', 'phase', 'label', b, 'endpoint_label']], b,
-                                'endpoint_label') for b in ['top_label', 'cto_label']]
+    # the models against the published outcome and, on the same trials, against the endpoint label; the third sample was
+    # added after the first two had been scored
+    out['models'] = []
+    for sample, e in [('all', d), ('test set', d[d.set == 'fresh']), ('first 100', d[d['sample'] < 3]),
+                      ('added 120', d[d['sample'] == 3])]:
+        for target, y in [('published', e.read.astype(int)), ('endpoint label', e.label)]:
+            for b, m in [*((b, 'endpoint_label') for b in ['top_label', 'cto_label', 'trees_cto_prob', 'trees_pooled',
+                                                           'top_label_no_pool']),
+                         ('top_label', 'trees_pooled'), ('trees_cto_prob', 'trees_cto_prob_posted'),
+                         ('top_label_no_pool', 'trees_pooled'),
+                         ('top_label', 'trees_extended_top_w1'), ('trees_extended_top_w1', 'trees_pooled')]:
+                rows = EV.compare(e.assign(label=y)[['nct_id', 'phase', 'label', b, m]], b, m)
+                out['models'] += [{'sample': sample, 'target': target, **r} for r in rows if r['phase'] in ('all', 'within')]
     return out
+
+
+def snapshot_groups():
+    """The fresh trials scored from their records in the October 2024 snapshot: those whose results were not yet posted,
+    and of these the ones whose primary completion came later, both in the snapshot and in today's record."""
+    dates = pd.read_csv(PRED / 'snapshot_dates.csv')
+    before = dates[dates.results_first_posted_date.isna()]
+    now = pd.read_csv(PRED / 'trial_facts.csv.gz').drop_duplicates('nct_id').set_index('nct_id').primary_completion
+    running = before[(before.primary_completion_date > '2024-10-24')
+                     & (now.reindex(before.nct_id).values > '2024-10-24')]
+    return set(before.nct_id), set(running.nct_id)
 
 
 def contrast(d, weights, within, resamples=2000):
@@ -120,22 +165,60 @@ def refit_summary(res):
     differences with an interval that adds the variance across bootstrap samples of the training trials."""
     r = pd.read_csv(PRED / 'refits.csv')
     small = r[r.kind.str.startswith(('random', 'size'))].groupby(['set', 'kind'])[['within', 'all']].mean()
-    out = {'mean_auc': {f'{s} {k}': v for (s, k), v in small.to_dict('index').items()}, 'both_sources': []}
-    for (name, pairs), (model, baseline, m, b) in itertools.product(
-            itertools.product(['fresh', 'dev'], ['within', 'all']),
-            [('endpoint_label', 'top_label', 'endpoint', 'top_style'),
-             ('endpoint_label_same5801', 'top_label_no_pvotes_same5801', 'endpoint', 'novote_same')]):
+    # subsets of 63% of the trials without replacement, as many distinct trials as a bootstrap sample has
+    sub = r[r.kind.isin(['subset', 'subsetall'])].pivot_table(index=['set', 'k'], columns='arm', values=['within', 'all'])
+    out = {'mean_auc': {f'{s} {k}': v for (s, k), v in small.to_dict('index').items()}, 'both_sources': [],
+           'subset_gain': {f'{s} {p}': float((g[p]['endpoint'] - g[p]['top_style']).mean())
+                           for s, g in sub.groupby(level='set') for p in ['within', 'all']}}
+    sets = {'fresh': 'fresh_endpoint', 'dev': 'dev_endpoint', 'fresh_oct2024': 'learners_fresh_oct2024',
+            'fresh_oct2024_running': 'learners_fresh_oct2024_running',
+            'human_completed_no_endpoint_label': 'learners_human_completed_no_endpoint_label',
+            **{k: f'learners_{k}' for k in ('fresh_randomized_superiority', 'fresh_oct2024_randomized_superiority')}}
+    for (name, key), pairs, (new, arm) in itertools.product(sets.items(), ['within', 'all'], [
+            ('endpoint', 'top_style'), ('endpoint', 'top'), ('endpoint', 'cto'), ('endpoint', 'novote_same'),
+            ('pooled', 'top_style'), ('pooled', 'extended_top_w1'), ('endpoint', 'pooled'),
+            ('endpoint', 'extended_top_w1'), ('endpoint', 'cto_prob'), ('endpoint', 'cto_075'), ('endpoint', 'cto_prob_posted'),
+            ('cto_prob_posted', 'cto_prob'), ('pooled', 'top'), ('pooled', 'cto_prob'), ('top', 'cto'), ('top', 'cto_prob'), ('top', 'cto_075'), ('top_style', 'cto_prob')]):
         p = r[(r.set == name) & r.kind.str.startswith('boot')].pivot_table(index='k', columns='arm', values=pairs)
-        change = (p[m] - p[b]).dropna()
-        row = next(x for x in res[f'{name}_endpoint']
-                   if (x['model'], x['baseline'], x['phase']) == (model, baseline, pairs))
+        if new not in p or arm not in p or (arm == 'novote_same' and name not in ('fresh', 'dev')):
+            continue
+        if name.endswith('superiority') and new != 'endpoint':  # only posted results against each benchmark there
+            continue
+        change = (p[new] - p[arm]).dropna()
+        end = '_oct2024' if 'oct2024' in name else ''
+        if new == 'endpoint' and arm in ('top_style', 'cto', 'top', 'novote_same') and not key.startswith('learners'):
+            model, baseline = {'top_style': ('endpoint_label', 'top_label'), 'cto': ('endpoint_label', 'cto_label'),
+                               'top': ('endpoint_label', 'top_label_no_pool'),
+                               'novote_same': ('endpoint_label_same5801', 'top_label_no_pvotes_same5801')}[arm]
+        else:
+            model, baseline = (f"trees_{'extended_top' if a == 'top_style' else a}{end}" for a in (new, arm))
+            key = f'learners_{name}'
+        row = next(x for x in res[key] if (x['model'], x['baseline'], x['phase']) == (model, baseline, pairs))
         sd_test, sd_train = (row['ci_high'] - row['ci_low']) / (2 * 1.96), float(change.std())
         half = 1.96 * np.hypot(sd_test, sd_train)
         out['both_sources'].append({'set': name, 'pairs': pairs, 'model': model, 'baseline': baseline,
                                     'refits': len(change), 'sd_test': sd_test, 'sd_train': sd_train,
+                                    'mean_over_refits': float(change.mean()),
+                                    'refits_at_or_below_0': int((change <= 0).sum()),
                                     'delta': row['delta'], 'ci_low': row['delta'] - half,
                                     'ci_high': row['delta'] + half})
     return out
+
+
+def brier_difference(d, model, baseline, resamples=2000, seed=0):
+    """Brier score of the model minus that of the baseline, with a paired bootstrap interval over the scored trials."""
+    change = ((d[model] - d.label) ** 2 - (d[baseline] - d.label) ** 2).values
+    rng = np.random.default_rng(seed)
+    boot = [change[rng.integers(0, len(change), len(change))].mean() for _ in range(resamples)]
+    low, high = np.percentile(boot, [2.5, 97.5])
+    return {'delta': float(change.mean()), 'ci_low': float(low), 'ci_high': float(high)}
+
+
+def calibration(y, p):
+    """Slope and intercept of a logistic regression of the label on the log-odds of the prediction."""
+    p = np.clip(np.asarray(p, float), 1e-4, 1 - 1e-4)
+    fit = LogisticRegression(C=1e6, max_iter=1000).fit(np.log(p / (1 - p)).reshape(-1, 1), np.asarray(y))
+    return {'slope': float(fit.coef_[0, 0]), 'intercept': float(fit.intercept_[0])}
 
 
 def sponsor_bootstrap(d, model, baseline, resamples=2000, seed=0):
@@ -157,10 +240,13 @@ def stricter(lst, facts):
     d['divided_alpha'] = (d.p_value < 0.05 / d.n_analyses).astype(int)
     d['one_analysis'] = d.label.where(d.n_analyses == 1)
     d['completed_only'] = d.label.where(d.status == 'COMPLETED')
+    d['randomized_superiority'] = d.label.where(d.allocation.eq('RANDOMIZED') & (d.analysis_groups >= 2)
+                                                & d.analysis_type.isin(SUPERIORITY))
     return d
 
 
-STRICTER = ['below_025', 'divided_alpha', 'label_all_primary', 'one_analysis', 'completed_only']
+STRICTER = ['below_025', 'divided_alpha', 'label_all_primary', 'one_analysis', 'completed_only', 'randomized_superiority']
+SUPERIORITY = ['SUPERIORITY', 'SUPERIORITY_OR_OTHER', 'SUPERIORITY_OR_OTHER_LEGACY']
 
 
 def plan(fresh, dev, human):
@@ -205,21 +291,17 @@ def plan(fresh, dev, human):
                    ('endpoint_label', 'endpoint_label_first')], None),
                  (f'{name}_hint_subset', lst, 'label', hint, set(lst.nct_id[lst.hint_readable == 1]))]
         jobs += [(f'{name}_{c}', lst, c, [('top_label', 'endpoint_label')], None) for c in STRICTER]
-    # the fresh trials scored from their records in the October 2024 snapshot, without the few whose results were posted
-    # by then, and of these the ones whose primary completion came later, both in the snapshot and in today's record
-    dates = pd.read_csv(PRED / 'snapshot_dates.csv')
-    before = dates[dates.results_first_posted_date.isna()]
-    now = pd.read_csv(PRED / 'trial_facts.csv.gz').drop_duplicates('nct_id').set_index('nct_id').primary_completion
-    running = before[(before.primary_completion_date > '2024-10-24')
-                     & (now.reindex(before.nct_id).values > '2024-10-24')]
+    before, running = snapshot_groups()
     then = [('top_label_oct2024', 'endpoint_label_oct2024'), ('cto_label_oct2024', 'endpoint_label_oct2024'),
             ('top_label_no_pvotes_same5801_oct2024', 'endpoint_label_oct2024'), ('top_label', 'endpoint_label'),
             ('cto_label', 'endpoint_label'), ('top_label', 'top_label_oct2024'),
             ('endpoint_label', 'endpoint_label_oct2024'), ('cto_label', 'cto_label_oct2024')]
-    jobs += [('fresh_oct2024', fresh, 'label', then, set(before.nct_id)),
-             ('fresh_oct2024_running', fresh, 'label', then, set(running.nct_id)),
+    jobs += [('fresh_oct2024', fresh, 'label', then, before),
+             ('fresh_oct2024_running', fresh, 'label', then, running),
+             ('fresh_oct2024_completed_only', fresh, 'completed_only', then[:2], before),
+             ('fresh_oct2024_randomized_superiority', fresh, 'randomized_superiority', then[:2], before),
              ('fresh_oct2024_hint', fresh, 'label', [('hint_endpoint', 'endpoint_label_oct2024')],
-              set(before.nct_id) & set(fresh.nct_id[fresh.hint_readable == 1]))]
+              before & set(fresh.nct_id[fresh.hint_readable == 1]))]
     jobs += [('dev_cto_label', dev, 'cto_label', [('endpoint_label', 'top_label'), ('endpoint_label', 'cto_label'),
                                                   ('top_label', 'cto_label')], None),
              ('human_all', human, 'human_label', [('endpoint_label', 'top_label'), ('endpoint_label', 'cto_label')],
@@ -228,8 +310,77 @@ def plan(fresh, dev, human):
                                                         ('cto_label', 'endpoint_label')], completed),
              ('human_completed_no_endpoint_label', human, 'human_label',
               [('top_label', 'endpoint_label'), ('cto_label', 'endpoint_label'), ('top_label', 'top_label_same5801'),
-               ('top_label_same5801', 'endpoint_label_same5801'),
-               ('top_label_no_pvotes_same5801', 'endpoint_label_same5801')], unlabeled)]
+               ('top_label_same5801', 'endpoint_label_same5801'), ('top_label_no_pool', 'endpoint_label'),
+               ('top_label_no_pvotes', 'top_label'), ('top_label_no_pvotes', 'top_label_no_pvotes_same5801'),
+               ('top_label_no_pvotes', 'top_label_same5801'), ('top_label_no_pvotes', 'endpoint_label_same5801'),
+               ('endpoint_on_pool_same5801', 'endpoint_label_same5801'),
+               ('top_label_same1758', 'endpoint_label_same1758'),
+               ('top_label_no_pvotes_same5801', 'endpoint_label_same5801'), ('cto_label', 'cto_label_same5801'),
+               ('top_label_no_pvotes', 'top_label_no_pvotes_completed'), ('top_label', 'top_label_completed'),
+               ('endpoint_on_top_same5801', 'endpoint_label_same5801')], unlabeled)]
+    # the same comparisons for the other learning algorithms (learners.py); trees is the registry model itself
+    for key, lst, label, trials, end in [
+            ('fresh', fresh, 'label', None, ''), ('dev', dev, 'label', None, ''),
+            ('fresh_oct2024', fresh, 'label', before, '_oct2024'),
+            ('fresh_oct2024_running', fresh, 'label', running, '_oct2024'),
+            ('human_completed_no_endpoint_label', human, 'human_label', unlabeled, '')]:
+        jobs.append((f'learners_{key}', lst, label, [(f'{m}_{a}{end}', f'{m}_endpoint{end}') for m in LEARNERS
+                                                     for a in [*ARMS[1:4], 'cto_prob', 'cto_075']] + [
+            (f'phase_condition_endpoint{end}', f'trees_endpoint{end}'), *[(f'phase_condition_endpoint{end}', f'trees_{a}{end}') for a in ['cto', 'cto_prob']],
+            (f'hint_inputs_top{end}', f'hint_inputs_endpoint{end}'),
+            *[(f'trees_{a}{end}', f'trees_{b}{end}') for a, b in [
+                ('extended_top', 'pooled'), ('extended_top', 'pooled_x5'), ('pooled', 'endpoint'),
+                ('pooled_x5', 'endpoint'), ('extended_top', 'extended_top_w1'), ('extended_top_w1', 'pooled'),
+                ('extended_top', 'pooled_same_weight'), ('pooled_same_weight', 'pooled'),
+                ('extended_top', 'extended_top_w5'), ('extended_top_w5', 'pooled_x5'),
+                ('extended_top_no_p_w1', 'pooled'), ('extended_top_w1', 'endpoint'),
+                # CTO's probability, its two cuts, and the posted results in place of its labels
+                ('cto', 'cto_prob'), ('cto', 'cto_075'), ('cto_075', 'cto_prob'), ('cto', 'top'), ('cto_prob', 'top'),
+                ('cto_075', 'top'), ('cto_prob', 'extended_top'), ('cto_prob', 'extended_top_w1'), ('cto', 'cto_posted'),
+                ('cto_prob', 'cto_prob_posted'), ('cto_posted', 'endpoint'), ('cto_prob_posted', 'endpoint'),
+                ('cto_prob', 'cto_prob_same5801'), ('cto_prob_same5801', 'endpoint'),
+                ('cto_075_same5801', 'endpoint'), ('cto_prob', 'cto_prob_light'), ('cto_prob_light', 'cto_prob_posted_light'),
+                ('cto_prob_light', 'endpoint'), ('cto_prob_posted_light', 'endpoint'),
+                ('extended_top', 'extended_top_flat'), ('extended_top_flat', 'endpoint'), ('cto_prob', 'extended_top_flat'),
+                # the relabeled sets against the benchmarks, and CTO without the trials that did not finish
+                ('top', 'pooled'), ('cto_prob', 'pooled'), ('cto_prob', 'cto_prob_posted_light'),
+                ('cto_prob', 'cto_prob_completed'), ('cto_prob_completed', 'endpoint'), ('cto_075_completed', 'endpoint'),
+                # CTO's label as its notebook builds it, and posted results outside TOP only
+                ('cto_prob', 'cto_notebook'), ('cto_notebook', 'endpoint'), ('extended_top', 'pooled_outside'),
+                ('pooled_outside', 'pooled'), ('extended_top_w1', 'pooled_outside')]],
+            *[(f'{m}_{a}{end}', f'{m}_{b}{end}') for m in LEARNERS[1:] for a, b in [
+                ('extended_top', 'pooled'), ('cto_prob', 'cto_prob_posted'), ('pooled', 'endpoint')]],
+            *([(f'trees_{a}', f'trees_{a}{end}') for a in ARMS[:4]] if end else
+              [('top_label_no_pvotes', 'trees_pooled'), ('top_label_no_pvotes', 'trees_pooled_x5'),
+               ('top_label_no_pvotes', 'trees_extended_top_no_p_w1'),
+               ('trees_extended_top_no_p_w1', 'trees_extended_top_w1'),
+               ('trees_extended_top_no_p_w1', 'top_label_no_pvotes_same5801'),
+               ('trees_extended_top_w1', 'top_label_same5801'),
+               ('top_label_no_pvotes_same5801', 'top_label_same5801')]),
+            *([] if key == 'dev' else [(f'trees_extended_top{end}', f'trees_extended_top_later{end}')] + [
+                (f'trees_{a}{end}', f'trees_endpoint_later{end}') for a in [
+                    'endpoint', 'extended_top', 'extended_top_later_same', 'cto_later_same', 'extended_top_later',
+                    'cto_prob_later_same']]
+                + [(f'trees_cto_prob{end}', f'trees_cto_prob_later{end}'), (f'trees_cto_prob_later{end}', f'trees_endpoint{end}'),
+                   (f'trees_cto_prob_later{end}', f'trees_endpoint_later{end}')]
+                + ([] if end else [('top_label_same5801', 'trees_extended_top_later_same')]))], trials))
+        if key in ('fresh', 'dev'):  # HINT's inputs on the trials that HINT can read
+            jobs.append((f'learners_{key}_hint_subset', lst, label, [('hint_inputs_top', 'hint_inputs_endpoint'),
+                                                                     ('hint_endpoint', 'hint_inputs_endpoint')],
+                         set(lst.nct_id[lst.hint_readable == 1])))
+    # the main comparisons on the randomized superiority trials
+    for key, trials, end in [('fresh', None, ''), ('fresh_oct2024', before, '_oct2024')]:
+        jobs.append((f'learners_{key}_randomized_superiority', fresh, 'randomized_superiority', [
+            (f'trees_{a}{end}', f'trees_endpoint{end}') for a in ['extended_top', 'top', 'cto_prob']], trials))
+    # every completed trial with a human label, with those that have a posted result, all of which are labeled success
+    jobs.append(('learners_human_completed', human, 'human_label', [(f'trees_{a}', f'trees_{b}') for a, b in [
+        ('extended_top', 'pooled'), ('extended_top', 'extended_top_w1'), ('extended_top_w1', 'pooled'),
+        ('cto_prob', 'cto_prob_posted'), ('extended_top', 'endpoint'), ('top', 'endpoint'), ('cto_prob', 'endpoint'),
+        ('top', 'pooled'), ('extended_top', 'pooled_outside'), ('pooled_outside', 'pooled')]], completed))
+    # what posted results cost or add on all of CTO's human labels, stopped trials included
+    jobs.append(('learners_human_all', human, 'human_label', [(f'trees_{a}', f'trees_{b}') for a, b in [
+        ('extended_top', 'pooled'), ('extended_top', 'endpoint'), ('cto', 'extended_top'), ('cto', 'pooled'), ('top', 'pooled'),
+        ('cto', 'cto_prob'), ('cto_prob', 'cto_prob_posted'), ('cto_prob', 'endpoint'), ('cto', 'cto_075'), ('cto', 'top')]], None))
     cross = [('fresh', fresh, 'label', None), ('dev', dev, 'label', None), ('dev', dev, 'cto_label', None),
              ('human', human, 'human_label', None), ('human completed', human, 'human_label', completed),
              ('human completed, no endpoint label', human, 'human_label', unlabeled)]
@@ -243,6 +394,7 @@ def main():
     P = pd.read_csv(PRED / 'registry.csv.gz')
     for name in ['hint', 'biobert', 'spot']:
         P = P.merge(seed_mean(PRED / f'{name}.csv.gz', name), on=['nct_id', 'phase'], how='left')
+    P = P.merge(learner_columns(PRED / 'learners.csv.gz'), on=['nct_id', 'phase'], how='outer', validate='1:1')
     fresh, dev, human = (pd.read_csv(TRIALS / f'{f}.csv') for f in ['endpoint_fresh', 'endpoint_dev', 'human_labeled'])
     facts = pd.read_csv(PRED / 'trial_facts.csv.gz')
     fresh, dev = stricter(fresh, facts), stricter(dev, facts)
@@ -255,24 +407,44 @@ def main():
         cells = []
         for name, lst, label, trials in cross:  # every registry model on every label
             d = labeled(P, lst, label, trials)
-            for m in ['top_label', 'cto_label', 'endpoint_label']:
+            for m in CROSS:
                 cells.append(({'set': name, 'label': label, 'model': m, 'n': len(d),
                                'failures': int((d.label == 0).sum())},
                               pool.submit(auc_ci, d.label.values, d[m].values)))
         sets = {'fresh': labeled(P, fresh, 'label').merge(facts[['nct_id', 'sponsor']], on='nct_id'),
                 'dev': labeled(P, dev, 'label').merge(facts[['nct_id', 'sponsor']], on='nct_id')}
         extra = {name: {'lowest_tenth': [pool.submit(lowest_tenth, d, 'endpoint_label', b, w)
-                                         for b in ['top_label', 'cto_label'] for w in [False, True]],
+                                         for b in ['top_label', 'cto_label', 'trees_cto_prob'] for w in [False, True]],
                         'sponsor_bootstrap': [pool.submit(sponsor_bootstrap, d, 'endpoint_label', 'top_label')]}
                  for name, d in sets.items()}
         # do p-values in the labels and keeping only the trials that have one add more together than apart, and is the
         # gain larger on the October 2024 records?
         steps = {'top_label': -1, 'top_label_no_pvotes_same5801': -1, 'top_label_no_pvotes': 1}
         then = {'endpoint_label_oct2024': 1, 'top_label_oct2024': -1, 'endpoint_label': -1, 'top_label': 1}
-        before = set(pd.read_csv(PRED / 'snapshot_dates.csv').query('results_first_posted_date.isna()').nct_id)
-        parts = {f'interaction {name} {end}': (sets[name], {end: 1, **steps})
-                 for name in sets for end in ['endpoint_label_same5801', 'top_label_same5801']}
+        before, running = snapshot_groups()
+        unlabeled = set(human.nct_id[(human.completed == 1) & human.label.isna()])
+        cells4 = {**sets, 'human': labeled(P, human, 'human_label', unlabeled).sort_values(['nct_id', 'phase'])}
+        parts = {f'interaction {name} {end}': (cells4[name], {end: 1, **steps})
+                 for name in cells4 for end in ['endpoint_label_same5801', 'top_label_same5801']}
         parts['gain on October 2024 records minus current'] = (sets['fresh'][sets['fresh'].nct_id.isin(before)], then)
+        parts |= {f'archived minus current {a}': (sets['fresh'][sets['fresh'].nct_id.isin(before)],
+                                                  {f'trees_{a}_oct2024': 1, f'trees_{a}': -1}) for a in [*ARMS[:4], 'cto_prob', 'pooled']}
+        parts['archived minus current pooled minus extended_top'] = (
+            sets['fresh'][sets['fresh'].nct_id.isin(before)], {'trees_pooled_oct2024': 1, 'trees_pooled': -1,
+                                                               'trees_extended_top_oct2024': -1, 'trees_extended_top': 1})
+        # only pairs of trials with the same phase and the same class of sponsor
+        same = {k: d.assign(phase=d.phase + ' ' + facts.drop_duplicates('nct_id').set_index('nct_id').sponsor_class
+                            .reindex(d.nct_id).fillna('none').values) for k, d in sets.items()}
+        for name, d in same.items():
+            parts[f'same phase and sponsor class {name}'] = d, {'endpoint_label': 1, 'top_label': -1}
+            parts[f'same phase and sponsor class {name} endpoint'] = d, {'endpoint_label': 1}
+            parts[f'same phase and sponsor class {name} extended_top'] = d, {'top_label': 1}
+        # is the registry model's gain from posted results larger than a published model's, on the same trials?
+        for name, lst in [('fresh', fresh), ('dev', dev)]:
+            readable = sets[name][sets[name].nct_id.isin(lst.nct_id[lst.hint_readable == 1])]
+            for m, d in [('hint', readable), ('spot', readable), ('biobert', sets[name])]:
+                parts[f'registry gain minus {m} gain {name}'] = d, {
+                    'endpoint_label': 1, 'top_label_no_pool': -1, f'{m}_endpoint': -1, f'{m}_top': 1}
         parts = {k: [pool.submit(contrast, d, w, within) for within in [True, False]] for k, (d, w) in parts.items()}
         for key, futures in rows.items():
             res[key] = [r for f in futures for r in f.result()]
@@ -288,16 +460,32 @@ def main():
         d, same_phase = sets[name], sets[name].groupby(['phase', 'label']).size().unstack().prod(axis=1).sum()
         res['extra'][name] |= {
             'phase_only_auc': EV.auc(lst.label, lst.phase.map(rate)),
+            'phase_condition_auc': {'all': EV.auc(d.label, d.phase_condition_endpoint),
+                                    'within': EV.auc(d.label, d.phase_condition_endpoint, d.phase.values)},
             'phase_only_auc_hint_subset': EV.auc(*(lambda h: (h.label, h.phase.map(rate)))(lst[lst.hint_readable == 1])),
             'within_phase_share_of_pairs': float(same_phase / ((d.label == 0).sum() * (d.label == 1).sum())),
-            'brier': {m: float(((d[m] - d.label) ** 2).mean()) for m in ['top_label', 'cto_label', 'endpoint_label']},
-            'mean_prediction': {m: float(d[m].mean()) for m in ['top_label', 'cto_label', 'endpoint_label']}}
+            'brier': {m: float(((d[m] - d.label) ** 2).mean()) for m in PROBS},
+            'brier_difference': {m: brier_difference(d, 'endpoint_label', m) for m in PROBS if m != 'endpoint_label'},
+            'brier_constant': float(d.label.mean() * (1 - d.label.mean())), 'met': float(d.label.mean()),
+            'calibration': {m: calibration(d.label, d[m]) for m in PROBS},
+            'pr_auc': {m: float(average_precision_score(1 - d.label, 1 - d[m]))
+                       for m in PROBS},
+            'mean_prediction': {m: float(d[m].mean()) for m in PROBS}}
     dates = pd.read_csv(PRED / 'snapshot_dates.csv')
+    for name, trials in [('fresh_oct2024', before), ('fresh_oct2024_running', running)]:
+        lst = fresh[fresh.nct_id.isin(trials)]
+        res['extra'][name] = {'phase_only_auc': EV.auc(lst.label, lst.phase.map(rate))}
+    lst = cells4['human']
+    res['extra']['human_completed_no_endpoint_label'] = {'phase_only_auc': EV.auc(lst.label, lst.phase.map(rate))}
     res['primary_outcomes_changed'] = float(1 - dates.same_primary_outcomes.mean())
     print('== fresh trials whose primary outcomes changed since the snapshot', res['primary_outcomes_changed'])
     res['refits'] = refit_summary(res)
     print('== refits', json.dumps(res['refits'], indent=1))
-    res['label_check'] = label_check(pd.concat([fresh, dev])[['nct_id', 'phase', 'label']], human, P)
+    lists = pd.concat([fresh.assign(set='fresh'), dev.assign(set='dev')])
+    res['label_check'] = label_check(lists[['nct_id', 'phase', 'label', 'set']], human, P)
+    read = pd.read_csv(HERE / 'label_check' / 'published_outcomes.csv').merge(lists, on='nct_id')
+    read = read[read.overall.isin(['M', 'N'])]
+    res['label_check']['phase_only_auc'] = EV.auc(read.overall.eq('M').astype(int), read.phase.map(rate))
     print('== label check', json.dumps(res['label_check'], indent=1))
     print('== extra\n' + json.dumps(res['extra'], indent=1), flush=True)
     c = pd.DataFrame(res['cross'])

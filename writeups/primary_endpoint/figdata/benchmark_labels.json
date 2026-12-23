@@ -1,0 +1,77 @@
+{
+ "top": {
+  "records": 9050,
+  "trials": 8436
+ },
+ "extended_top": {
+  "records": 65848,
+  "trials": 60066
+ },
+ "extended_top_estimated": {
+  "records": 56798,
+  "trials": 51630
+ },
+ "extended_top_completed": {
+  "records": 55172,
+  "trials": 50620
+ },
+ "cto": {
+  "records": 65622,
+  "trials": 59870
+ },
+ "top_failures_records": {
+  "stopped": 1942,
+  "stopped_labeled_failure": 1871,
+  "failures": 4019,
+  "failures_completed": 2066
+ },
+ "top_failures_trials": {
+  "stopped": 1768,
+  "stopped_labeled_failure": 1706,
+  "failures": 3713,
+  "failures_completed": 1931
+ },
+ "cto_probability_completed": {
+  "significant": {
+   "n": 5981,
+   "equal_to_1": 5981,
+   "median": 1.0,
+   "above_075": 5981
+  },
+  "not_significant": {
+   "n": 3766,
+   "equal_to_1": 0,
+   "median": 0.639389015,
+   "above_075": 34
+  },
+  "no_pvalue": {
+   "n": 84185,
+   "equal_to_1": 0,
+   "median": 0.691523348,
+   "above_075": 19294
+  }
+ },
+ "cto_label_by_status": {
+  "completed_success": 93932,
+  "completed_failure": 0,
+  "stopped_success": 0,
+  "stopped_failure": 23137
+ },
+ "estimated_with_pvalue_vote": 0.077132997640762,
+ "endpoint_trials": 5801,
+ "endpoint_in_top": 1758,
+ "endpoint_outside": 4043,
+ "significant": 0.6009308739872435,
+ "significant_in_top": 0.6450511945392492,
+ "significant_outside": 0.5817462280484789,
+ "completed": 0.9232890880882606,
+ "top_in_top": 0.8486916951080774,
+ "estimate_outside": 0.6186000494682167,
+ "estimate_with_pvalues_outside": 0.8661884739055157,
+ "cto_in_top": 0.681350114416476,
+ "cto_outside": 0.6161266386346772,
+ "cto_075_in_top": 0.9588100686498856,
+ "cto_075_outside": 0.9156566905763047,
+ "estimate_calls_success": 0.9082364580756864,
+ "cto_calls_success": 0.9210981944100916
+}

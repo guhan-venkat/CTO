@@ -1,0 +1,35 @@
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{All pairs} & \multicolumn{3}{c}{Within phase} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+ & TOP & Posted & Posted minus TOP & TOP & Posted & Posted minus TOP \\
+\midrule
+\multicolumn{7}{l}{\emph{Test trials with HINT inputs (291)}} \\
+HINT & 0.548 & 0.572 & +0.024 [$-$0.034, 0.084] & 0.554 & 0.547 & $-$0.006 [$-$0.060, 0.046] \\
+SPOT & 0.581 & 0.563 & $-$0.017 [$-$0.076, 0.041] & 0.587 & 0.564 & $-$0.023 [$-$0.087, 0.038] \\
+BioBERT classifier & 0.565 & 0.553 & $-$0.012 [$-$0.059, 0.035] & 0.559 & 0.555 & $-$0.004 [$-$0.056, 0.050] \\
+Registry model & 0.664 & 0.712 & +0.048 [0.003, 0.088] & 0.645 & 0.674 & +0.029 [$-$0.019, 0.075] \\
+Registry model, HINT's inputs & 0.616 & 0.632 & +0.016 [$-$0.035, 0.067] & 0.596 & 0.591 & $-$0.005 [$-$0.060, 0.050] \\
+Registry model, 3,414 trials & -- & 0.724 & -- & -- & 0.686 & -- \\
+Registry model, HINT's inputs, 3,414 trials & -- & 0.668 & -- & -- & 0.626 & -- \\
+\addlinespace
+\multicolumn{7}{l}{\emph{All test trials (922)}} \\
+BioBERT classifier & 0.588 & 0.580 & $-$0.008 [$-$0.035, 0.019] & 0.585 & 0.588 & +0.004 [$-$0.024, 0.033] \\
+Registry model & 0.670 & 0.727 & +0.057 [0.032, 0.082] & 0.652 & 0.705 & +0.053 [0.026, 0.080] \\
+Registry model, HINT's inputs & 0.634 & 0.670 & +0.037 [0.008, 0.065] & 0.613 & 0.636 & +0.023 [$-$0.010, 0.055] \\
+\addlinespace
+\multicolumn{7}{l}{\emph{Development trials with HINT inputs (939)}} \\
+HINT & 0.606 & 0.636 & +0.030 [$-$0.003, 0.063] & 0.611 & 0.643 & +0.032 [$-$0.000, 0.064] \\
+SPOT & 0.620 & 0.623 & +0.002 [$-$0.029, 0.034] & 0.626 & 0.626 & +0.001 [$-$0.031, 0.032] \\
+BioBERT classifier & 0.623 & 0.615 & $-$0.008 [$-$0.035, 0.019] & 0.614 & 0.614 & +0.000 [$-$0.027, 0.029] \\
+Registry model & 0.676 & 0.720 & +0.044 [0.021, 0.068] & 0.658 & 0.710 & +0.052 [0.026, 0.079] \\
+Registry model, HINT's inputs & 0.639 & 0.681 & +0.043 [0.015, 0.070] & 0.628 & 0.668 & +0.040 [0.010, 0.069] \\
+Registry model, 3,414 trials & -- & 0.723 & -- & -- & 0.707 & -- \\
+Registry model, HINT's inputs, 3,414 trials & -- & 0.658 & -- & -- & 0.648 & -- \\
+\addlinespace
+\multicolumn{7}{l}{\emph{All development trials (3,271)}} \\
+BioBERT classifier & 0.614 & 0.630 & +0.015 [$-$0.001, 0.031] & 0.607 & 0.624 & +0.018 [0.001, 0.034] \\
+Registry model & 0.673 & 0.724 & +0.051 [0.037, 0.065] & 0.660 & 0.706 & +0.047 [0.031, 0.063] \\
+Registry model, HINT's inputs & 0.642 & 0.689 & +0.047 [0.030, 0.063] & 0.629 & 0.667 & +0.038 [0.020, 0.056] \\
+\bottomrule
+\end{tabular}

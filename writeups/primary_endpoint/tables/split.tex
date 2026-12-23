@@ -1,0 +1,51 @@
+\begin{tabular}{lcccccc}
+\toprule
+ & Weight of & \multicolumn{2}{c}{Test (922)} & \multicolumn{2}{c}{Development (3,271)} & Human-labeled completed (1,197) \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}\cmidrule(lr){7-7}
+Training trials and label & the 5,801 & All pairs & Within phase & All pairs & Within phase & All pairs \\
+\midrule
+\multicolumn{7}{l}{\emph{Extended TOP (60,066 trials), by the label and weight of its 5,801 posted-result trials}} \\
+\quad Estimated without p-values & 0.25 & 0.689 & 0.655 & 0.678 & 0.661 & 0.629 \\
+\quad Estimated without p-values & 1 & 0.686 & 0.641 & 0.677 & 0.655 & 0.624 \\
+\quad Estimated with p-values & 0.25 & 0.691 & 0.662 & 0.685 & 0.669 & 0.637 \\
+\quad Estimated with p-values & 1 & 0.704 & 0.674 & 0.698 & 0.679 & 0.647 \\
+\quad Estimated with p-values & 5 & 0.703 & 0.681 & 0.705 & 0.689 & 0.654 \\
+\quad Posted results & 0.25 & 0.705 & 0.676 & 0.696 & 0.683 & 0.655 \\
+\quad Posted results & 1 & 0.725 & 0.698 & 0.712 & 0.697 & 0.670 \\
+\quad Posted results & 5 & 0.731 & 0.708 & 0.723 & 0.706 & 0.686 \\
+\quad Posted results for the 4,043 outside TOP only & 1 & 0.721 & 0.698 & 0.708 & 0.691 & 0.661 \\
+\quad Estimated with p-values, all 60,066 trials at weight 1 & 1 & 0.687 & 0.653 & 0.681 & 0.667 & 0.624 \\
+\addlinespace
+\multicolumn{7}{l}{\emph{The 5,801 posted-result trials alone}} \\
+\quad CTO's 0/1 label & 1 & 0.639 & 0.642 & 0.638 & 0.635 & 0.639 \\
+\quad CTO's probability & 1 & 0.702 & 0.685 & 0.710 & 0.692 & 0.672 \\
+\quad CTO's probability cut at 0.75 & 1 & 0.713 & 0.690 & 0.721 & 0.701 & 0.657 \\
+\quad Estimated without p-values & 1 & 0.687 & 0.669 & 0.680 & 0.670 & 0.636 \\
+\quad Estimated with p-values & 1 & 0.702 & 0.697 & 0.712 & 0.700 & 0.679 \\
+\quad Posted results for the 1,758 in TOP only & 1 & 0.697 & 0.667 & 0.682 & 0.674 & 0.626 \\
+\quad Posted results for the 4,043 outside TOP only & 1 & 0.723 & 0.705 & 0.723 & 0.704 & 0.685 \\
+\quad Posted results & 1 & 0.727 & 0.705 & 0.724 & 0.706 & 0.683 \\
+\addlinespace
+\multicolumn{7}{l}{\emph{The 1,758 posted-result trials in TOP}} \\
+\quad TOP's label & 1 & 0.660 & 0.642 & 0.647 & 0.638 & 0.637 \\
+\quad Posted results & 1 & 0.678 & 0.630 & 0.664 & 0.647 & 0.591 \\
+\addlinespace
+\multicolumn{7}{l}{\emph{Other sets of trials}} \\
+\quad 5,801 random trials of extended TOP, estimated without p-values & 1 & 0.643 & 0.611 & 0.655 & 0.642 & -- \\
+\quad 50,620 completed trials of extended TOP, estimated without p-values & 0.25 & 0.687 & 0.651 & 0.675 & 0.664 & 0.645 \\
+\quad 50,620 completed trials of extended TOP, estimated with p-values & 0.25 & 0.688 & 0.659 & 0.685 & 0.673 & 0.652 \\
+\quad TOP (8,436 trials), TOP's label & 1 & 0.670 & 0.652 & 0.673 & 0.660 & 0.644 \\
+\addlinespace
+\multicolumn{7}{l}{\emph{CTO (59,870 trials)}} \\
+\quad CTO's probability & 1 & 0.661 & 0.618 & 0.663 & 0.641 & 0.583 \\
+\quad CTO's probability cut at 0.75 & 1 & 0.668 & 0.580 & 0.644 & 0.603 & 0.557 \\
+\quad CTO's 0/1 label (cut at 0.5) & 1 & 0.645 & 0.627 & 0.624 & 0.616 & 0.591 \\
+\quad CTO's label as its notebook builds it & 1 & 0.633 & 0.534 & 0.601 & 0.549 & 0.507 \\
+\quad CTO's probability, completed trials only & 1 & 0.672 & 0.599 & 0.648 & 0.612 & 0.558 \\
+\quad CTO's probability cut at 0.75, completed trials only & 1 & 0.668 & 0.575 & 0.636 & 0.591 & 0.550 \\
+\quad CTO's probability, posted results for the 5,801 & 1 & 0.685 & 0.665 & 0.684 & 0.676 & 0.630 \\
+\quad CTO's 0/1 label, posted results for the 5,801 & 1 & 0.662 & 0.680 & 0.647 & 0.655 & 0.636 \\
+\quad CTO's probability, all other trials at weight 0.25 & 1 & 0.671 & 0.625 & 0.673 & 0.645 & 0.564 \\
+\quad CTO's probability, posted results for the 5,801, all other trials at weight 0.25 & 1 & 0.721 & 0.697 & 0.717 & 0.703 & 0.657 \\
+\bottomrule
+\end{tabular}

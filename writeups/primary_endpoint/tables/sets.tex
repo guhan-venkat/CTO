@@ -1,0 +1,11 @@
+\begin{tabular}{lrll}
+\toprule
+Training set & Trials & Source of the label & Weight \\
+\midrule
+TOP & 8,436 & Curated by hand & 1 \\
+CTO & 59,870 & CTO's probability of success, as a soft label & 1 \\
+Extended TOP (ours) & 60,066 & Curated label for the 8,436 in TOP & 1 \\
+ &  & Our estimate of TOP's label for the other 51,630 & 0.25 \\
+Posted results & 5,801 & Posted primary p-value below 0.05 & 1 \\
+\bottomrule
+\end{tabular}

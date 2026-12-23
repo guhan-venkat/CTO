@@ -1,0 +1,37 @@
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{Extended TOP} & \multicolumn{3}{c}{CTO} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Model & Before & Relabeled & Change & Before & Relabeled & Change \\
+\midrule
+\multicolumn{7}{l}{\emph{Test trials, current records (922)}} \\
+Registry model (boosted trees) & 0.691 & 0.725 & +0.035 [0.022, 0.048] & 0.661 & 0.685 & +0.024 [0.003, 0.044] \\
+Logistic regression & 0.674 & 0.703 & +0.029 [0.017, 0.040] & 0.647 & 0.669 & +0.023 [0.005, 0.040] \\
+Random forest & 0.680 & 0.708 & +0.027 [0.013, 0.041] & 0.656 & 0.676 & +0.019 [$-$0.003, 0.039] \\
+Text-only classifier & 0.658 & 0.683 & +0.026 [0.013, 0.039] & 0.624 & 0.647 & +0.023 [0.003, 0.043] \\
+\addlinespace
+\multicolumn{7}{l}{\emph{Test trials, archived records (910)}} \\
+Registry model (boosted trees) & 0.672 & 0.723 & +0.050 [0.037, 0.065] & 0.657 & 0.678 & +0.021 [0.002, 0.042] \\
+Logistic regression & 0.665 & 0.697 & +0.032 [0.020, 0.043] & 0.637 & 0.656 & +0.019 [0.003, 0.037] \\
+Random forest & 0.660 & 0.704 & +0.043 [0.029, 0.058] & 0.659 & 0.671 & +0.012 [$-$0.009, 0.034] \\
+Text-only classifier & 0.646 & 0.676 & +0.029 [0.015, 0.043] & 0.604 & 0.627 & +0.023 [0.004, 0.042] \\
+\addlinespace
+\multicolumn{7}{l}{\emph{Under way, archived records (306)}} \\
+Registry model (boosted trees) & 0.675 & 0.721 & +0.046 [0.023, 0.069] & 0.654 & 0.672 & +0.019 [$-$0.018, 0.053] \\
+Logistic regression & 0.667 & 0.695 & +0.029 [0.008, 0.048] & 0.635 & 0.662 & +0.027 [$-$0.000, 0.053] \\
+Random forest & 0.666 & 0.696 & +0.029 [0.003, 0.055] & 0.650 & 0.668 & +0.018 [$-$0.021, 0.055] \\
+Text-only classifier & 0.663 & 0.685 & +0.022 [$-$0.003, 0.049] & 0.631 & 0.632 & +0.001 [$-$0.032, 0.034] \\
+\addlinespace
+\multicolumn{7}{l}{\emph{Development trials (3,271)}} \\
+Registry model (boosted trees) & 0.685 & 0.712 & +0.027 [0.020, 0.034] & 0.663 & 0.684 & +0.020 [0.010, 0.031] \\
+Logistic regression & 0.670 & 0.703 & +0.033 [0.026, 0.040] & 0.645 & 0.671 & +0.026 [0.017, 0.035] \\
+Random forest & 0.680 & 0.706 & +0.026 [0.018, 0.033] & 0.663 & 0.683 & +0.019 [0.009, 0.030] \\
+Text-only classifier & 0.676 & 0.698 & +0.022 [0.015, 0.029] & 0.642 & 0.671 & +0.029 [0.020, 0.039] \\
+\addlinespace
+\multicolumn{7}{l}{\emph{Human-labeled completed trials (1,197)}} \\
+Registry model (boosted trees) & 0.637 & 0.670 & +0.033 [0.019, 0.046] & 0.583 & 0.630 & +0.047 [0.029, 0.066] \\
+Logistic regression & 0.635 & 0.658 & +0.023 [0.009, 0.036] & 0.568 & 0.619 & +0.051 [0.035, 0.068] \\
+Random forest & 0.646 & 0.670 & +0.025 [0.009, 0.039] & 0.583 & 0.633 & +0.050 [0.030, 0.070] \\
+Text-only classifier & 0.618 & 0.633 & +0.015 [0.002, 0.028] & 0.569 & 0.609 & +0.041 [0.021, 0.059] \\
+\bottomrule
+\end{tabular}

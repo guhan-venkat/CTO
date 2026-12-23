@@ -56,10 +56,47 @@ once with `--train 'data/phase_{phase}_train.csv'` (arm `top`), `--threads 2`.
 
 `endpoint_baselines.py embed` on the fresh and dev lists, then `endpoint_baselines.py train` with seeds 0, 1 and 2.
 
-## predictions/refits.csv, predictions/snapshot_dates.csv
+## predictions/snapshot_dates.csv
 
-`refits.py --refits 40` (the ROC-AUC of each refit; the per-trial predictions are not kept), and `snapshot_records.py` on
-the CTTI snapshot (`CTTI.zip` in CTO's released data) with the current records above.
+`snapshot_records.py` on the CTTI snapshot (`CTTI.zip` in CTO's released data) with the current records above.
+
+## predictions/refits.csv, predictions/learners.csv.gz
+
+`refits.py $IN --snapshot_records snapshot_fresh.jsonl --refits 40` (the ROC-AUC of each refit; the per-trial predictions
+are not kept) and `learners.py $IN --snapshot_records snapshot_fresh.jsonl`. The refits on TOP's own trials and CTO's
+label, those scored on the October 2024 records and the human-labeled trials, and the other learning algorithms were added
+last, on a third machine with the same versions; the refits made before were run again there and came out identical.
+
+The pooled, later and HINT-input columns and the subset refits were run after that with a scratch script. `learners.py`
+and `refits.py` were then run for them on the same kind of machine and gave the same scores (`endpoint_later` differs in
+the order of its training rows, and the file holds the scores of `learners.py`). For the later columns the records must
+include the CTO trials that started in 2014 or later.
+
+The columns that change only the weight or only the label of the endpoint trials (`pooled_same_weight`, `extended_top_w1`,
+`extended_top_w5`, `extended_top_no_p_w1`) and the `bootpool` refits came last and were run with `learners.py` and
+`refits.py` themselves.
+
+The columns for CTO's probability and its cut at 0.75 (`cto_prob`, `cto_075`, their `_same5801` versions, `cto_posted`,
+`cto_prob_posted` and `cto_prob_later_same`) and the `bootcto` refits were run on 22 December, once we saw that
+CTO's probability already records the significant p-values. Until then only the 0/1 label had been compared. `cto` was
+run again with them and gave the same scores as before.
+
+On 23 December came the `bootmain` refits (numbers 40 to 199 of the endpoint trials, extended TOP, TOP
+and CTO's probability, so that the comparisons with the three benchmarks rest on 200 refits) and the columns
+`cto_prob_light`, `cto_prob_posted_light`, `cto_prob_later` and `extended_top_flat`. The last runs, the same day, were the
+`bootposted` refits (numbers 40 to 149 of `pooled` and `cto_prob_posted`), because the first set had shown more spread on
+the test set than the 40 refits before it. The plan had been to go to 199 here too. The number was cut before the first of
+them started, to stay within the compute budget.
+
+The refit intervals on the randomized superiority trials, the pairs matched on phase and sponsor class, the comparison
+of the registry model's gain with that of the published models, and the scores on all 2,672 completed human-labeled
+trials were added on 23 December. They use predictions that existed already.
+
+The last columns, on the same day and machine type, are the two relabeled sets for the other algorithms (tasks
+`learners` and `text` with `pooled` and `cto_prob_posted`; the registry model's own scores for these sets were run again
+in the same jobs and came out identical), CTO's completed trials (`cto_prob_completed`, `cto_075_completed`), CTO's label
+as its notebook builds it (`cto_notebook`), and extended TOP with the endpoint label only for the trials outside TOP
+(`pooled_outside`).
 
 ## predictions/spot.csv.gz
 
@@ -73,5 +110,7 @@ record, because the released table stops in 2022.
 
 ## Tables
 
-`make_results.py` recomputes every table from these files and the trial lists, and writes `figdata/results.json`;
-`make_figs.py` draws the figures from `figdata/`.
+`make_results.py` recomputes every number from these files and the trial lists, and writes `figdata/results.json`.
+`make_tables.py` writes `tables/` and `make_figs.py` draws `figs/` from `figdata/`. `benchmark_labels.py $IN` writes
+`figdata/benchmark_labels.json`: how the benchmark labels agree with the posted results, and the size of each training set.
+`characteristics.py $IN` writes `figdata/characteristics.json`, the table of what the trials in each set look like.

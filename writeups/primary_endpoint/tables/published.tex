@@ -1,0 +1,21 @@
+\begin{tabular}{lrcccccc}
+\toprule
+ &  & \multicolumn{6}{c}{ROC-AUC by training set} \\
+\cmidrule(lr){3-8}
+ & Trials & TOP & CTO & CTO, relabeled & Ext.\ TOP & Ext.\ TOP, relabeled & Posted \\
+\midrule
+All trials with a verdict & 203 & 0.685 & 0.591 & 0.649 & 0.663 & 0.700 & 0.697 \\
+\quad test trials & 136 & 0.668 & 0.548 & 0.626 & 0.658 & 0.689 & 0.680 \\
+\quad first 100 drawn & 95 & 0.748 & 0.619 & 0.688 & 0.686 & 0.756 & 0.769 \\
+\quad 120 added later & 108 & 0.649 & 0.568 & 0.618 & 0.644 & 0.663 & 0.648 \\
+\addlinespace
+ &  & \multicolumn{3}{c}{Posted results minus} & \multicolumn{2}{c}{Gain from relabeling} & Posted minus ext.\ TOP, \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-7}\cmidrule(lr){8-8}
+ &  & TOP & CTO & Ext.\ TOP & CTO & Ext.\ TOP & scored by posted results \\
+\midrule
+All trials with a verdict &  & +0.012 [$-$0.043, 0.066] & +0.106 [0.028, 0.180] & +0.034 [$-$0.024, 0.088] & +0.058 [0.012, 0.107] & +0.037 [0.005, 0.066] & +0.053 [$-$0.004, 0.107] \\
+\quad test trials &  & +0.012 [$-$0.059, 0.081] & +0.132 [0.043, 0.223] & +0.022 [$-$0.049, 0.091] & +0.077 [0.013, 0.145] & +0.031 [$-$0.005, 0.065] & +0.034 [$-$0.032, 0.104] \\
+\quad first 100 drawn &  & +0.021 [$-$0.065, 0.103] & +0.150 [0.030, 0.270] & +0.084 [$-$0.004, 0.176] & +0.069 [$-$0.000, 0.140] & +0.071 [0.020, 0.125] & +0.113 [0.024, 0.208] \\
+\quad 120 added later &  & $-$0.001 [$-$0.076, 0.076] & +0.080 [$-$0.020, 0.175] & +0.003 [$-$0.075, 0.084] & +0.050 [$-$0.021, 0.115] & +0.019 [$-$0.022, 0.060] & +0.021 [$-$0.055, 0.105] \\
+\bottomrule
+\end{tabular}

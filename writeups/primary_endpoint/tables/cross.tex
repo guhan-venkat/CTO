@@ -1,0 +1,17 @@
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{2}{c}{Posted-result label} & CTO's 0/1 label & \multicolumn{3}{c}{Human label} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-4}\cmidrule(lr){5-7}
+Training set & Test & Development & Development & All & Completed & Completed, no \\
+ &  &  &  &  &  & posted p-value \\
+ & (922) & (3,271) & (3,271) & (7,445) & (2,672) & (1,197) \\
+\midrule
+TOP & 0.670 & 0.673 & 0.594 & 0.635 & 0.640 & 0.644 \\
+CTO's 0/1 label & 0.645 & 0.624 & \textbf{0.677} & 0.688 & 0.574 & 0.591 \\
+CTO's probability & 0.661 & 0.663 & 0.614 & \textbf{0.719} & 0.620 & 0.583 \\
+Extended TOP & 0.691 & 0.685 & 0.630 & 0.662 & 0.618 & 0.637 \\
+Posted results & \textbf{0.727} & \textbf{0.724} & 0.616 & 0.625 & \textbf{0.666} & \textbf{0.683} \\
+CTO's probability, relabeled & 0.685 & 0.684 & 0.644 & 0.656 & 0.591 & 0.630 \\
+Extended TOP, relabeled & 0.725 & 0.712 & 0.641 & 0.637 & 0.628 & 0.670 \\
+\bottomrule
+\end{tabular}
