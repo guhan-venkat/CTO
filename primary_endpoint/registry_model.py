@@ -16,7 +16,9 @@ and differ in the training label (--arms):
 
 --train_on puts every arm on the same trials, one row per trial and weight 1, so that only the label differs:
 top_with_endpoint keeps TOP's training and validation trials that have an endpoint label; endpoint_trials keeps every
-training trial with an endpoint label (TOP's label for TOP trials, the soft label for the others).
+training trial with an endpoint label (TOP's label for TOP trials, the soft label for the others). Two
+more arms there switch the label of one group at a time: endpoint_on_top uses the endpoint label for TOP's trials and
+the soft label for the others, endpoint_on_pool TOP's label for TOP's trials and the endpoint label for the others.
 
 TOP's test trials are never used, and a scored trial may not be a training trial. For TOP trials, two extra text fields
 hold TOP's own inputs (its criteria text, and its drug, disease and ICD code strings); for every other trial they hold
@@ -57,7 +59,7 @@ WHY_STOPPED = {'accrual': r'accru|enrol|recruit', 'efficacy': r'efficacy|futil|b
                'safety': r'safety|toxic|adverse', 'business': r'business|sponsor|funding|strateg|commercial|portfolio',
                'other': '.'}
 PHASE_NAME = {1: 'I', 2: 'II', 3: 'III'}
-ARMS = ['top_label', 'endpoint_label', 'cto_label']
+ARMS = ['top_label', 'endpoint_label', 'cto_label', 'endpoint_on_top', 'endpoint_on_pool']
 TRAIN_ON = ['all', 'top_with_endpoint', 'endpoint_trials']
 
 
@@ -222,20 +224,26 @@ def arm_masks(rows, y_end, arms, train_on='all'):
     with_endpoint = is_train & ~np.isnan(y_end) & first
     y_top, w_top = rows.y.values, rows.weight.values
     y_cto = rows.y_cto.values.astype(float) if 'y_cto' in rows else np.full(len(rows), np.nan)
-    ones = np.ones(len(rows))
+    ones, from_top = np.ones(len(rows)), rows.source.eq('top').values
     if train_on == 'all':
         spec = {'top_label': (y_top, w_top, is_train), 'endpoint_label': (y_end, ones, with_endpoint),
                 'cto_label': (y_cto, ones, is_train & ~np.isnan(y_cto))}
     else:
-        same = with_endpoint & (rows.source.eq('top').values if train_on == 'top_with_endpoint' else True)
+        same = with_endpoint & (from_top if train_on == 'top_with_endpoint' else True)
         spec = {'top_label': (y_top, ones, same), 'endpoint_label': (y_end, ones, same),
-                'cto_label': (y_cto, ones, same & ~np.isnan(y_cto))}
+                'cto_label': (y_cto, ones, same & ~np.isnan(y_cto)),
+                'endpoint_on_top': (np.where(from_top, y_end, y_top), ones, same),
+                'endpoint_on_pool': (np.where(from_top, y_top, y_end), ones, same)}
+    unknown = sorted(set(arms) - set(spec))
+    if unknown:
+        raise ValueError(f'{", ".join(unknown)} needs --train_on endpoint_trials')
     return {a: spec[a] for a in arms}
 
 
 def predict(train, score, endpoint, records, studies, n_jobs=1, arms=('top_label', 'endpoint_label'), train_on='all',
-            endpoint_column='label', sanitized=RF.SANITIZED, outcomes=True):
-    """Scores for the trials in score (nct_id, phase) from each arm's model, one column per arm."""
+            endpoint_column='label', sanitized=RF.SANITIZED, outcomes=True, hint_inputs=False):
+    """Scores for the trials in score (nct_id, phase) from each arm's model, one column per arm. hint_inputs=True keeps
+    only what HINT is given: the phase, and the text of the criteria, drugs and diseases."""
     missing = sorted(set(score.nct_id) - set(records.index))
     if missing:
         raise ValueError(f'{len(missing)} scored trials have no registry record (first: {", ".join(missing[:5])}); '
@@ -258,6 +266,8 @@ def predict(train, score, endpoint, records, studies, n_jobs=1, arms=('top_label
     channels['hint_drugdis'] = pd.Series(np.where(has_hint, rows.hint_drugdis,
                                                   (channels['drug'] + ' || ' + channels['cond']).values),
                                          index=rows.index)
+    if hint_inputs:
+        X, channels = X[['phase']], {k: channels[k] for k in ['hint_criteria', 'hint_drugdis']}
 
     is_score = rows.source.eq('score').values
     y_end = pd.to_numeric(endpoint.drop_duplicates('nct_id').set_index('nct_id')[endpoint_column]
@@ -298,6 +308,8 @@ def main():
                         help='also drop post-hoc sentences from the criteria and titles (a sensitivity check)')
     parser.add_argument('--no_outcome_fields', action='store_true',
                         help='leave out the outcome text, counts and time frame (a sensitivity check)')
+    parser.add_argument('--hint_inputs_only', action='store_true',
+                        help='use only the phase, criteria, drugs and diseases, which HINT also reads')
     parser.add_argument('--save_path', required=True)
     parser.add_argument('--n_jobs', type=int, default=1, help='text fields fit in parallel')
     args = parser.parse_args()
@@ -318,7 +330,7 @@ def main():
     endpoint = pd.read_csv(args.endpoint_labels)
     sanitized = RF.TEXT if args.sanitize_all_text else RF.SANITIZED
     predict(train, score, endpoint, records, studies, args.n_jobs, args.arms, args.train_on, args.endpoint_column,
-            sanitized, not args.no_outcome_fields).to_csv(args.save_path, index=False)
+            sanitized, not args.no_outcome_fields, args.hint_inputs_only).to_csv(args.save_path, index=False)
 
 
 if __name__ == '__main__':

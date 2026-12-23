@@ -216,13 +216,21 @@ def test_cto_label_arm(model_inputs):
     assert out.cto_label.between(0, 1).all()
 
 
+def test_hint_inputs_only_ignores_the_other_fields(model_inputs):
+    train, score, endpoint, records, studies = model_inputs
+    changed = records.assign(allocation='NA', primary_text='another outcome', official_title='another title')
+    a, b = (RM.predict(train, score, endpoint, r, studies, arms=['top_label'], hint_inputs=True)
+            for r in (records, changed))
+    pd.testing.assert_frame_equal(a, b)
+
+
 def test_same_trial_training_rows():
     rows = pd.DataFrame({'nct_id': ['A', 'A', 'B', 'C', 'D', 'E', 'S'],
                          'source': ['top', 'top', 'top', 'pool', 'pool', 'top', 'score'],
                          'y': [1, 1, 0, 0.7, 0.2, 1, np.nan], 'y_cto': [1, 1, 0, 1, np.nan, 0, np.nan],
                          'weight': [1, 1, 1, 0.25, 0.25, 1, 1]})
     y_end = np.array([0, 0, 1, 1, 0, np.nan, np.nan])
-    default = RM.arm_masks(rows, y_end, RM.ARMS)
+    default = RM.arm_masks(rows, y_end, ['top_label', 'endpoint_label', 'cto_label'])
     assert default['top_label'][2].tolist() == [True] * 6 + [False]
     assert default['endpoint_label'][2].tolist() == [True, False, True, True, True, False, False]
     assert default['cto_label'][2].tolist() == [True, True, True, True, False, True, False]
@@ -233,6 +241,12 @@ def test_same_trial_training_rows():
                                                                                     False, False]
     assert (same['top_label'][1] == 1).all()
     assert same['cto_label'][2].tolist() == [True, False, True, True, False, False, False]
+    # one group's label switched at a time: rows 0 to 2 are TOP's, rows 3 and 4 the pool's
+    used, y_top = same['top_label'][2], rows.y.values
+    assert same['endpoint_on_top'][0][used].tolist() == [y_end[0], y_end[2], y_top[3], y_top[4]]
+    assert same['endpoint_on_pool'][0][used].tolist() == [y_top[0], y_top[2], y_end[3], y_end[4]]
+    with pytest.raises(ValueError, match='endpoint_trials'):
+        RM.arm_masks(rows, y_end, ['endpoint_on_top'])
     top_only = RM.arm_masks(rows, y_end, ['top_label', 'endpoint_label'], 'top_with_endpoint')
     assert top_only['top_label'][2].tolist() == top_only['endpoint_label'][2].tolist() == [True, False, True, False,
                                                                                             False, False, False]

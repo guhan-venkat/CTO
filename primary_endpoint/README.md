@@ -3,7 +3,7 @@
 This module labels trials by whether they met their primary endpoint, using the results they posted on
 ClinicalTrials.gov, and trains outcome models on that label. It has the code for the label, the scripts that build the
 trial lists, the lists themselves, a registry model trained on TOP's label, on the endpoint label or on CTO's label,
-HINT and CTO's BioBERT baseline trained on TOP's label or on the endpoint label, and the evaluation.
+HINT, SPOT and CTO's BioBERT baseline trained on TOP's label or on the endpoint label, and the evaluation.
 
 ## The label
 
@@ -82,8 +82,9 @@ trials it did on 2026-10-30 and the same labels. The training list used in the 1
 that built it treated 691 trials whose results request kept failing as trials without a p-value. `build_trial_lists.py`
 stops instead, and the list now has all 5,801.
 
-The fresh set's results did not exist when the CTTI snapshot was taken, so no model trained on that snapshot could have
-seen them. TOP's test trials are not used for training or evaluation; `disease_to_icd` and the criteria-embedding
+The snapshot has results submitted up to 2 October 2024 and posted up to 24 October. The results of 6 training trials and
+12 fresh trials were posted between 3 and 24 October; all other training results came before and all other fresh results
+after. TOP's test trials are not used for training or evaluation; `disease_to_icd` and the criteria-embedding
 globs read TOP's test files for their disease and ICD pairs and their criteria sentences only.
 
 ## Running
@@ -137,12 +138,14 @@ Gradient-boosted trees (5 seeds averaged) take both. The output has one column p
 
 `--train_on top_with_endpoint` or `endpoint_trials` trains every arm on the same trials, one row per trial and weight
 1, so only the label differs: the 1,758 TOP training and validation trials that have an endpoint label, or all
-5,801 (TOP's label for TOP trials, the soft label for the others). A scored trial must have a record and must not be a
-training trial; `predict` stops otherwise.
+5,801 (TOP's label for TOP trials, the soft label for the others). With `endpoint_trials` two more arms switch the label of
+one group at a time: `endpoint_on_top` uses the endpoint label for TOP's trials only, `endpoint_on_pool` for the others
+only. A scored trial must have a record and must not be a training trial; `predict` stops otherwise.
 
-Three options change the training rows to show where a gain comes from. `--no_pool` trains on TOP's own trials without
+Four options help show where a gain comes from. `--no_pool` trains on TOP's own trials without
 the soft-labeled ones. `--drop_votes pvalues` refits the soft label without CTO's p-value vote, which carries part of the
-endpoint result. `--train_ids FILE` trains only on the trials in a CSV, for example the ones HINT can read.
+endpoint result. `--train_ids FILE` trains only on the trials in a CSV, for example the ones HINT can read, and
+`--hint_inputs_only` keeps only the fields HINT is given (phase, criteria, drugs and diseases).
 
 On one machine every run gives the same predictions. Between machines they shift slightly, because small
 floating-point differences change some tree splits.
@@ -179,6 +182,20 @@ from PubChem (cached in `pubchem_smiles.json`), ICD codes by exact disease-name 
 files, and the eligibility text. `train_hint.py` uses the per-phase settings of the TOP repository's
 `learn_phase*.py` (at commit 8dc0497), seeds `random`, `numpy` and `torch`, and runs on CPU. Predictions vary between
 seeds and machines, so average at least three seeds and compare HINT runs made on the same machine.
+
+### SPOT
+
+`train_spot.py` trains PyTrial's SPOT on the same files as HINT, with the settings of `baselines/run_spot.py`. PyTrial
+embeds the criteria itself. SPOT also needs a Trial2Vec vector for every trial, and the released table stops in 2022, so
+newer trials have to be embedded with Trial2Vec's released model. The script takes the vectors as an `.npz` file.
+
+```bash
+for s in 0 1 2; do
+  python primary_endpoint/train_spot.py --pytrial PyTrial/ --train 'hint_endpoint/phase_*_train.csv' \
+      --score 'hint_endpoint/fresh_phase_*.csv' 'hint_endpoint/dev_phase_*.csv' --fields fields.csv \
+      --trial2vec trial2vec.npz --seed $s --save_path spot_endpoint_s$s.csv
+done
+```
 
 ### BioBERT baseline
 
