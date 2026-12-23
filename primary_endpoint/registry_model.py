@@ -114,11 +114,16 @@ def vote_inputs(e):
     return X
 
 
-def soft_labels(top, votes, pool, seeds=3):
-    """TOP-label probability for pool trials from their CTO votes, fit on TOP training and validation trials."""
+def soft_labels(top, votes, pool, seeds=3, drop_votes=()):
+    """TOP-label probability for pool trials from their CTO votes, fit on TOP training and validation trials.
+    drop_votes names inputs to leave out, such as pvalues, which carries the primary endpoint's p-value."""
     fit = (top[['nct_id', 'phase', 'label']].assign(cto_phase=top.phase.map({'I': 1, 'II': 2, 'III': 3}))
            .merge(votes, on=['nct_id', 'cto_phase']))
     X, y = vote_inputs(fit), fit.label.values.astype(float)
+    unknown = sorted(set(drop_votes) - set(X.columns))
+    if unknown:
+        raise ValueError(f'no such vote: {", ".join(unknown)}')
+    X = X.drop(columns=list(drop_votes))
     X = X.loc[:, X.notna().any()]  # skip votes the CTO files lack, such as amendments in newer pipeline runs
     models = [HistGradientBoostingClassifier(max_iter=300, learning_rate=0.05, max_leaf_nodes=15, min_samples_leaf=30,
                                              l2_regularization=1.0, random_state=s).fit(X, y) for s in range(seeds)]
@@ -138,16 +143,22 @@ def cto_label(votes, nct_ids, phases):
     return np.where(p.isna(), np.nan, (p > 0.5).astype(float)).astype(float)
 
 
-def training_rows(top, votes, record_ids, top_ids):
+def training_rows(top, votes, record_ids, top_ids, drop_votes=(), with_pool=True, only=None):
     """TOP training and validation rows, then the soft-labeled pool of earlier CTO trials outside TOP. y is TOP's
-    label (soft for the pool), y_cto CTO's released label."""
+    label (soft for the pool), y_cto CTO's released label. with_pool=False leaves the pool out, and only keeps the rows
+    of the trials in it."""
     pool = pool_votes(votes, record_ids, top_ids)
     top_rows = pd.DataFrame({'nct_id': top.nct_id, 'phase': top.phase, 'y': top.label.astype(float), 'weight': 1.0,
                              'source': 'top', 'hint_criteria': top.hint_criteria, 'hint_drugdis': top.hint_drugdis})
     pool_rows = pd.DataFrame({'nct_id': pool.nct_id, 'phase': pool.cto_phase.map(PHASE_NAME),
-                              'y': soft_labels(top, votes, pool), 'weight': POOL_WEIGHT, 'source': 'pool',
+                              'y': soft_labels(top, votes, pool, drop_votes=drop_votes), 'weight': POOL_WEIGHT, 'source': 'pool',
                               'hint_criteria': np.nan, 'hint_drugdis': np.nan})
     rows = pd.concat([top_rows, pool_rows], ignore_index=True)
+    if not with_pool:
+        rows = rows[rows.source.eq('top')]
+    if only is not None:
+        rows = rows[rows.nct_id.isin(only)]
+    rows = rows.reset_index(drop=True)
     rows['y_cto'] = cto_label(votes, rows.nct_id, rows.phase) if 'pred_proba' in votes else np.nan
     return rows
 
@@ -278,6 +289,11 @@ def main():
     parser.add_argument('--arms', nargs='+', default=['top_label', 'endpoint_label'], choices=ARMS)
     parser.add_argument('--train_on', default='all', choices=TRAIN_ON,
                         help='all: each arm on its own training rows; the others: every arm on the same trials')
+    parser.add_argument('--no_pool', action='store_true',
+                        help="train on TOP's own trials only, without the earlier CTO trials outside TOP")
+    parser.add_argument('--drop_votes', nargs='+', default=[], metavar='VOTE',
+                        help='CTO votes the soft label of the pool trials must not use, such as pvalues')
+    parser.add_argument('--train_ids', help='CSV with nct_id; train only on these trials')
     parser.add_argument('--sanitize_all_text', action='store_true',
                         help='also drop post-hoc sentences from the criteria and titles (a sensitivity check)')
     parser.add_argument('--no_outcome_fields', action='store_true',
@@ -297,7 +313,8 @@ def main():
         print(f'requested {n} missing records from ClinicalTrials.gov; {len(absent)} have none'
               + (f' (first: {", ".join(absent[:5])})' if absent else ''), flush=True)
     records = RF.load_records(args.records)
-    train = training_rows(top, votes, set(records.index), top_ids)
+    only = set(pd.read_csv(args.train_ids).nct_id) if args.train_ids else None
+    train = training_rows(top, votes, set(records.index), top_ids, args.drop_votes, not args.no_pool, only)
     endpoint = pd.read_csv(args.endpoint_labels)
     sanitized = RF.TEXT if args.sanitize_all_text else RF.SANITIZED
     predict(train, score, endpoint, records, studies, args.n_jobs, args.arms, args.train_on, args.endpoint_column,

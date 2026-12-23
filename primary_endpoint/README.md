@@ -140,6 +140,10 @@ Gradient-boosted trees (5 seeds averaged) take both. The output has one column p
 5,801 (TOP's label for TOP trials, the soft label for the others). A scored trial must have a record and must not be a
 training trial; `predict` stops otherwise.
 
+Three options change the training rows to show where a gain comes from. `--no_pool` trains on TOP's own trials without
+the soft-labeled ones. `--drop_votes pvalues` refits the soft label without CTO's p-value vote, which carries part of the
+endpoint result. `--train_ids FILE` trains only on the trials in a CSV, for example the ones HINT can read.
+
 On one machine every run gives the same predictions. Between machines they shift slightly, because small
 floating-point differences change some tree splits.
 
@@ -192,10 +196,12 @@ python primary_endpoint/evaluate_endpoint.py --labels primary_endpoint/trials/en
 ```
 
 Each `a:b` pair reports ROC-AUC of both models and AUC(b) - AUC(a) with a 95% interval from 2,000 paired bootstrap
-resamples of trials, on the trials both models scored, for all trials and for each phase with at least 30 trials and
-both classes. `--label_column` scores against another column: `cto_label`, a variant such as `label_superiority`, or
-`human_label` in `human_labeled.csv`. `--hint` takes `name=glob` pairs of per-seed files (`train_hint.py`,
-`endpoint_baselines.py`) and averages the seeds.
+resamples of trials, on the trials both models scored. The `all` row uses every (failure, success) pair. The `within`
+row uses only pairs from the same phase: Phase III trials meet their endpoint more often than Phase II trials, so a model
+can gain on `all` by learning which phase does better, and `within` shows whether it separates trials of the same phase.
+The other rows are the phases with at least 30 trials and both classes. `--label_column` scores against another column:
+`cto_label`, a variant such as `label_superiority`, or `human_label` in `human_labeled.csv`. `--hint` takes `name=glob`
+pairs of per-seed files (`train_hint.py`, `endpoint_baselines.py`) and averages the seeds.
 
 Two sizes to keep in mind: the fresh set has 32 Phase I trials, so its Phase I row barely clears the 30-trial minimum
 and its interval is very wide; and HINT reads only the HINT-readable trials (a minority of the fresh set), so every

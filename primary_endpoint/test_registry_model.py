@@ -97,6 +97,26 @@ def test_pool_and_soft_labels(tmp_path, hint_path):
     assert ((pool.y > 0) & (pool.y < 1)).all()
     assert (train[train.source == 'top'].weight == 1).all() and len(train) == len(top) + 2
 
+    no_pool = RM.training_rows(top, votes, record_ids, top_ids, with_pool=False)
+    assert no_pool.nct_id.tolist() == top.nct_id.tolist()
+    few = {'NCT90000004', top.nct_id.iloc[0]}
+    kept = RM.training_rows(top, votes, record_ids, top_ids, only=few)
+    assert set(kept.nct_id) == few and kept.index.tolist() == list(range(len(kept)))
+
+
+def test_a_dropped_vote_does_not_reach_the_soft_label():
+    n = 200
+    y = np.arange(n) % 2
+    top = pd.DataFrame({'nct_id': [f'NCT{i:08d}' for i in range(n)], 'phase': 'II', 'label': y})
+    votes = pd.DataFrame({'nct_id': top.nct_id, 'cto_phase': 2, 'pvalues': y, 'sites': 1})
+    pool = pd.DataFrame({'nct_id': ['NCT90000001', 'NCT90000002'], 'cto_phase': 2, 'pvalues': [0, 1], 'sites': 1})
+    low, high = RM.soft_labels(top, votes, pool)
+    assert low < 0.2 and high > 0.8
+    low, high = RM.soft_labels(top, votes, pool, drop_votes=['pvalues'])
+    assert low == high
+    with pytest.raises(ValueError, match='no such vote'):
+        RM.soft_labels(top, votes, pool, drop_votes=['p_values'])
+
 
 @pytest.fixture
 def model_inputs(hint_path, tmp_path_factory):
